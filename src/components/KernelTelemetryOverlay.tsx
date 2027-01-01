@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { X } from 'lucide-react';
 import type { KernelTelemetryEntry } from '../../shared/types';
+import { getSessionProtectedTokenCount } from '../utils/privacyShield';
 
 interface KernelTelemetryOverlayProps {
   backgroundColor: string;
@@ -33,7 +34,9 @@ export const KernelTelemetryOverlay: React.FC<KernelTelemetryOverlayProps> = ({
       total > 0
         ? Math.round(entries.reduce((acc, e) => acc + e.latencyMs, 0) / total)
         : 0;
-    return { total, zeroTokenSaved, offlineCount, avgLatency };
+    const totalMaskedInLog = entries.reduce((acc, e) => acc + (e.privacyMaskedCount ?? 0), 0);
+    const protectedTokens = Math.max(getSessionProtectedTokenCount(), totalMaskedInLog);
+    return { total, zeroTokenSaved, offlineCount, avgLatency, protectedTokens };
   }, [entries]);
 
   return (
@@ -62,8 +65,8 @@ export const KernelTelemetryOverlay: React.FC<KernelTelemetryOverlayProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto no-scrollbar py-5 space-y-6">
-        {/* Aggregate Metrics */}
-        <div className="grid grid-cols-3 gap-2.5">
+        {/* Aggregate Metrics (2x2 borderless tonal grid including On-Device Privacy Shield) */}
+        <div className="grid grid-cols-2 gap-2.5">
           <div className="rounded-2xl bg-white/[0.04] px-3.5 py-3">
             <div className="text-[10px] font-light uppercase tracking-widest text-white/35">
               Zero-Token Saved
@@ -88,6 +91,15 @@ export const KernelTelemetryOverlay: React.FC<KernelTelemetryOverlayProps> = ({
             </div>
             <div className="text-xl font-extralight text-white tabular-nums mt-1">
               {stats.offlineCount}
+            </div>
+          </div>
+          <div className="rounded-2xl bg-white/[0.04] px-3.5 py-3">
+            <div className="text-[10px] font-light uppercase tracking-widest text-white/35">
+              Privacy Shield
+            </div>
+            <div className="text-xl font-extralight text-white tabular-nums mt-1">
+              {stats.protectedTokens}
+              <span className="text-xs text-white/35"> local PII</span>
             </div>
           </div>
         </div>
@@ -155,6 +167,11 @@ export const KernelTelemetryOverlay: React.FC<KernelTelemetryOverlayProps> = ({
                     )}
                     {entry.offlineHandled && (
                       <span className="text-amber-200/85">offline kernel</span>
+                    )}
+                    {(entry.privacyMaskedCount ?? 0) > 0 && (
+                      <span className="text-sky-200/85">
+                        Privacy Shield · {entry.privacyMaskedCount} masked
+                      </span>
                     )}
                   </div>
                   {entry.interactionId && (

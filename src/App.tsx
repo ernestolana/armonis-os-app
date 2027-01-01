@@ -59,6 +59,8 @@ import { MemoryVaultOverlay } from './components/MemoryVaultOverlay';
 import { LiveInterpreterOverlay } from './components/LiveInterpreterOverlay';
 import { KernelTelemetryOverlay } from './components/KernelTelemetryOverlay';
 import { resolveOfflineCommand } from './utils/offlineKernel';
+import { maskSensitiveText, rehydrateObjectStrings } from './utils/privacyShield';
+import { usePWAInstall } from './hooks/usePWAInstall';
 
 type ActiveOverlay =
   | 'none'
@@ -268,6 +270,16 @@ export default function App() {
   const [proactiveWhisper, setProactiveWhisper] = useState<ProactiveRoutineResponse | null>(null);
   const lastProactiveCheckRef = useRef<number>(0);
   const prevOverlayForWhisperRef = useRef<ActiveOverlay>('none');
+
+  // Installable Progressive Web OS prompt state & Web Share Target single-run guard
+  const {
+    isInstallable: isPWAInstallable,
+    isInstalled: isPWAInstalled,
+    isIOS: isIOSDevice,
+    install: installPWA,
+  } = usePWAInstall();
+  const [showIOSInstallHint, setShowIOSInstallHint] = useState(false);
+  const shareTargetHandledRef = useRef(false);
 
   // Sync keyboard numbers row preference whenever updated by voice/text/catalog
   useEffect(() => {
@@ -746,18 +758,27 @@ export default function App() {
           setMemoryInitialResult(null);
           setOverlay('memory_vault');
           const started = performance.now();
+          const maskedQuery = maskSensitiveText(q);
+          let totalMasked = maskedQuery.maskedCount;
+          const maskedVault = memoryVault.map((item) => {
+            const mt = maskSensitiveText(item.title);
+            const mc = maskSensitiveText(item.content);
+            totalMasked += mt.maskedCount + mc.maskedCount;
+            return { ...item, title: mt.sanitizedText, content: mc.sanitizedText };
+          });
           void fetch('/api/os/memory/query', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              query: q,
-              items: memoryVault,
+              query: maskedQuery.sanitizedText,
+              items: maskedVault,
               contacts: DEFAULT_CONTACTS,
             }),
           })
             .then((r) => (r.ok ? r.json() : null))
-            .then((data: MemoryQueryResponse | null) => {
-              if (!data) return;
+            .then((rawData: MemoryQueryResponse | null) => {
+              if (!rawData) return;
+              const data = rehydrateObjectStrings(rawData);
               setMemoryInitialResult(data);
               recordTelemetry({
                 utterance: q,
@@ -766,6 +787,7 @@ export default function App() {
                 latencyMs: Math.round(performance.now() - started),
                 zeroOutputTokenSaved: false,
                 offlineHandled: false,
+                privacyMaskedCount: totalMasked,
               });
               if ((settings.voiceReplies || settings.eyesFreeMode) && data.answer) {
                 void speakBrief(data.answer, { force: settings.eyesFreeMode });
@@ -1203,12 +1225,22 @@ export default function App() {
       }
 
       try {
+        // On-Device Privacy Shield: tokenize sensitive PII locally before outbound Gemini API call
+        const maskedUtterance = maskSensitiveText(trimmed);
+        let totalMasked = maskedUtterance.maskedCount;
+        const maskedMemoryVault = memoryVault.map((item) => {
+          const mt = maskSensitiveText(item.title);
+          const mc = maskSensitiveText(item.content);
+          totalMasked += mt.maskedCount + mc.maskedCount;
+          return { ...item, title: mt.sanitizedText, content: mc.sanitizedText };
+        });
+
         const response = await fetch('/api/os/interpret', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           body: JSON.stringify({
-            utterance: trimmed,
+            utterance: maskedUtterance.sanitizedText,
             previousInteractionId: effectivePreviousInteractionId,
             osContext: {
               volume,
@@ -1230,7 +1262,7 @@ export default function App() {
                 surfaceType,
               })),
               mediaCatalog: DEFAULT_MEDIA_CATALOG,
-              memoryVault,
+              memoryVault: maskedMemoryVault,
             },
           }),
         });
@@ -1241,8 +1273,10 @@ export default function App() {
           const errData = (await response.json().catch(() => ({}))) as { error?: string };
           throw new Error(errData.error || `HTTP ${response.status}`);
         }
-        const data = (await response.json()) as OSInterpretationResult;
+        const rawData = (await response.json()) as OSInterpretationResult;
         if (mySeq !== requestSeqRef.current) return;
+
+        const data = rehydrateObjectStrings(rawData);
 
         const route = data.decisionRoute || '';
         const zeroTokenSaved =
@@ -1259,6 +1293,7 @@ export default function App() {
           latencyMs: Math.round(performance.now() - startedAt),
           zeroOutputTokenSaved: zeroTokenSaved,
           offlineHandled: false,
+          privacyMaskedCount: totalMasked,
         });
 
         handleApplyResult(data, trimmed, keepCurrentOverlay, effectiveConnectors);
@@ -1333,44 +1368,54 @@ export default function App() {
 
   executePromptRef.current = executePrompt;
 
-  // Global ambient voice gesture listener: tapping, sliding/swiping, or scrolling on any screen
-  // activates (or extends) a discrete 3-second voice capture window without disrupting the active view.
+  // Web Share Target intake: route incoming shared_url / shared_text / shared_title on initial mount
   useEffect(() => {
-    let downPos: { x: number; y: number; target: EventTarget | null } | null = null;
-    let lastGestureTriggerAt = 0;
+    if (shareTargetHandledRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const sharedUrl = (params.get('shared_url') || '').trim();
+    const sharedText = (params.get('shared_text') || '').trim();
+    const sharedTitle = (params.get('shared_title') || '').trim();
+    if (!sharedUrl && !sharedText && !sharedTitle) return;
 
-    const activateAmbientVoice = (
-      target: HTMLElement | null,
-      mode: 'tap' | 'slide' | 'scroll'
-    ) => {
+    shareTargetHandledRef.current = true;
+    const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+    window.history.replaceState({}, document.title, cleanUrl);
+
+    const embeddedUrlMatch = sharedText.match(/https?:\/\/[^\s<>"]+/i);
+    const resolvedUrl = sharedUrl || (embeddedUrlMatch ? embeddedUrlMatch[0] : '');
+
+    if (resolvedUrl) {
+      void executePromptRef.current(`Summarize shared link: ${resolvedUrl}`);
+      return;
+    }
+
+    const noteTitle = sharedTitle || sharedText.split(/\s+/).slice(0, 5).join(' ') || 'Shared Note';
+    const noteContent =
+      sharedTitle && sharedText ? `${sharedTitle} — ${sharedText}` : sharedText || sharedTitle;
+    addMemoryItem(noteTitle, noteContent, 'voice');
+    setBriefStatusReply(`Saved shared note to Memory Vault: ${noteTitle}`);
+    window.setTimeout(() => setBriefStatusReply(''), 3500);
+    setOverlay('memory_vault');
+  }, [addMemoryItem]);
+
+  // Global tap-only ambient voice listener: keeps idle microphone hardware strictly OFF
+  // until an explicit non-interactive tap (zero wheel, scroll, or swipe mic triggers).
+  useEffect(() => {
+    let downPos: { x: number; y: number } | null = null;
+
+    const activateAmbientVoiceOnTap = (target: HTMLElement | null) => {
       if (overlay === 'live_chat' || settings.flashlight || isProcessing || isTranscribingAudio) {
         return;
       }
       if (document.querySelector('[data-mic-busy="true"]')) {
         return;
       }
-
-      if (mode === 'tap') {
-        if (
-          target?.closest(
-            'button, a, input, textarea, select, label, [role="button"], [data-no-ambient-voice="true"]'
-          )
-        ) {
-          return;
-        }
-      } else {
-        if (
-          target?.closest(
-            'input[type="range"], input, textarea, select, [data-no-ambient-voice="true"]'
-          )
-        ) {
-          return;
-        }
-        const now = Date.now();
-        if (mode === 'scroll' && now - lastGestureTriggerAt < 850) {
-          return;
-        }
-        lastGestureTriggerAt = now;
+      if (
+        target?.closest(
+          'button, a, input, textarea, select, label, [role="button"], [data-no-ambient-voice="true"]'
+        )
+      ) {
+        return;
       }
 
       if (isCapturingCommand && isAmbientCapture) {
@@ -1387,23 +1432,7 @@ export default function App() {
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      downPos = { x: e.clientX, y: e.clientY, target: e.target };
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      if (!downPos) return;
-      const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
-      const startTarget = downPos.target;
-      if (dist > 12) {
-        downPos = null;
-        const el =
-          e.target instanceof HTMLElement
-            ? e.target
-            : startTarget instanceof HTMLElement
-              ? startTarget
-              : null;
-        activateAmbientVoice(el, 'slide');
-      }
+      downPos = { x: e.clientX, y: e.clientY };
     };
 
     const onPointerCancel = () => {
@@ -1416,32 +1445,16 @@ export default function App() {
         return;
       }
       downPos = null;
-      activateAmbientVoice(e.target instanceof HTMLElement ? e.target : null, 'tap');
-    };
-
-    const onWheel = (e: WheelEvent) => {
-      if (Math.abs(e.deltaY) < 4 && Math.abs(e.deltaX) < 4) return;
-      activateAmbientVoice(e.target instanceof HTMLElement ? e.target : null, 'scroll');
-    };
-
-    const onScroll = (e: Event) => {
-      const targetEl = e.target instanceof HTMLElement ? e.target : null;
-      activateAmbientVoice(targetEl, 'scroll');
+      activateAmbientVoiceOnTap(e.target instanceof HTMLElement ? e.target : null);
     };
 
     document.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true });
-    document.addEventListener('pointerup', onPointerUp, { capture: true, passive: true });
     document.addEventListener('pointercancel', onPointerCancel, { capture: true, passive: true });
     document.addEventListener('click', onClick);
-    window.addEventListener('wheel', onWheel, { capture: true, passive: true });
-    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, { capture: true });
-      document.removeEventListener('pointerup', onPointerUp, { capture: true });
       document.removeEventListener('pointercancel', onPointerCancel, { capture: true });
       document.removeEventListener('click', onClick);
-      window.removeEventListener('wheel', onWheel, { capture: true });
-      document.removeEventListener('scroll', onScroll, { capture: true });
     };
   }, [
     extendAmbientWindow,
@@ -2354,7 +2367,27 @@ export default function App() {
               >
                 Settings
               </button>
+              {!isPWAInstalled && (isPWAInstallable || isIOSDevice) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isPWAInstallable) {
+                      void installPWA();
+                    } else {
+                      setShowIOSInstallHint((prev) => !prev);
+                    }
+                  }}
+                  className="py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
+                >
+                  Install
+                </button>
+              )}
             </div>
+            {showIOSInstallHint && isIOSDevice && !isPWAInstalled && (
+              <div className="pt-2 text-center text-[11px] font-light text-white/45">
+                Tap Safari Share · Add to Home Screen
+              </div>
+            )}
           </div>
         )}
 
@@ -2587,7 +2620,7 @@ export default function App() {
             initialResult={memoryInitialResult}
             onAddItem={addMemoryItem}
             onDeleteItem={deleteMemoryItem}
-            onQueryLogged={(q, res, latencyMs) =>
+            onQueryLogged={(q, res, latencyMs, privacyMaskedCount) =>
               recordTelemetry({
                 utterance: q,
                 endpoint: '/api/os/memory/query',
@@ -2595,6 +2628,7 @@ export default function App() {
                 latencyMs,
                 zeroOutputTokenSaved: false,
                 offlineHandled: false,
+                privacyMaskedCount,
               })
             }
             onExecuteServiceAction={(action) => spawnOrUpdateTask(action, connectors)}

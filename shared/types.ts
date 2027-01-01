@@ -344,6 +344,7 @@ export interface KernelTelemetryEntry {
   latencyMs: number;
   zeroOutputTokenSaved: boolean;
   offlineHandled: boolean;
+  privacyMaskedCount?: number;
 }
 
 export interface OSInterpretationResult {

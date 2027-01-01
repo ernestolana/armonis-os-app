@@ -6,6 +6,7 @@ import type {
   MemoryVaultItem,
   ServiceExecutionDirective,
 } from '../../shared/types';
+import { maskSensitiveText, rehydrateObjectStrings } from '../utils/privacyShield';
 
 interface MemoryVaultOverlayProps {
   items: MemoryVaultItem[];
@@ -15,7 +16,12 @@ interface MemoryVaultOverlayProps {
   initialResult?: MemoryQueryResponse | null;
   onAddItem: (title: string, content: string, source: 'voice' | 'camera' | 'preset') => void;
   onDeleteItem: (id: string) => void;
-  onQueryLogged?: (query: string, res: MemoryQueryResponse, latencyMs: number) => void;
+  onQueryLogged?: (
+    query: string,
+    res: MemoryQueryResponse,
+    latencyMs: number,
+    privacyMaskedCount: number
+  ) => void;
   onExecuteServiceAction: (action: ServiceExecutionDirective) => void;
   onClose: () => void;
 }
@@ -56,17 +62,27 @@ export const MemoryVaultOverlay: React.FC<MemoryVaultOverlayProps> = ({
     setErrorMsg('');
     const started = performance.now();
     try {
+      const maskedQuery = maskSensitiveText(q);
+      let totalMasked = maskedQuery.maskedCount;
+      const maskedItems = items.map((item) => {
+        const mt = maskSensitiveText(item.title);
+        const mc = maskSensitiveText(item.content);
+        totalMasked += mt.maskedCount + mc.maskedCount;
+        return { ...item, title: mt.sanitizedText, content: mc.sanitizedText };
+      });
+
       const response = await fetch('/api/os/memory/query', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: q, items, contacts }),
+        body: JSON.stringify({ query: maskedQuery.sanitizedText, items: maskedItems, contacts }),
       });
-      const data = (await response.json()) as MemoryQueryResponse & { error?: string };
+      const rawData = (await response.json()) as MemoryQueryResponse & { error?: string };
       if (!response.ok) {
-        throw new Error(data.error || `HTTP ${response.status}`);
+        throw new Error(rawData.error || `HTTP ${response.status}`);
       }
+      const data = rehydrateObjectStrings(rawData);
       setAnswer(data);
-      onQueryLogged?.(q, data, Math.round(performance.now() - started));
+      onQueryLogged?.(q, data, Math.round(performance.now() - started), totalMasked);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to query Memory Vault.');
     } finally {
