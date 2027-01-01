@@ -46,6 +46,7 @@ import { EphemeralSettingHUD } from './components/EphemeralSettingHUD';
 import { SettingsCatalogOverlay } from './components/SettingsCatalogOverlay';
 import { GroundedResultOverlay } from './components/GroundedResultOverlay';
 import { CameraOverlay } from './components/CameraOverlay';
+import { GoogleMapsView } from './components/GoogleMapsView';
 
 type ActiveOverlay =
   | 'none'
@@ -1589,68 +1590,17 @@ export default function App() {
                 </div>
 
                 {activeForegroundTask.surfaceType === 'map' ? (
-                  <div className="my-5 flex-1 rounded-3xl overflow-hidden bg-white/[0.04] flex flex-col">
-                    {mapsApiKey && (
-                      <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/[0.07]">
-                        <span className="text-[10px] uppercase tracking-widest text-white/40">
-                          Google Maps Platform
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setMapEmbedMode('place')}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-light transition ${
-                              mapEmbedMode === 'place' || mapEmbedMode === 'search'
-                                ? 'bg-white text-[#0b0e18]'
-                                : 'bg-white/[0.06] text-white/60 hover:text-white/90'
-                            }`}
-                          >
-                            {mapEmbedMode === 'search' ? 'Search' : 'Place'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setMapEmbedMode('directions')}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-light transition ${
-                              mapEmbedMode === 'directions'
-                                ? 'bg-white text-[#0b0e18]'
-                                : 'bg-white/[0.06] text-white/60 hover:text-white/90'
-                            }`}
-                          >
-                            Directions
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {mapsApiKey ? (
-                      <iframe
-                        title="Google Maps Navigation"
-                        className="w-full flex-1 border-0"
-                        loading="lazy"
-                        allowFullScreen
-                        referrerPolicy="no-referrer-when-downgrade"
-                        src={(() => {
-                          const dest = String(activeForegroundTask.payload.destination || DEFAULT_HOME_ADDRESS);
-                          if (mapEmbedMode === 'directions') {
-                            const origin = userLocation
-                              ? `${userLocation.latitude},${userLocation.longitude}`
-                              : dest === DEFAULT_HOME_ADDRESS
-                                ? 'Parque Montalvo, Ambato, Ecuador'
-                                : DEFAULT_HOME_ADDRESS;
-                            return `https://www.google.com/maps/embed/v1/directions?key=${encodeURIComponent(
-                              mapsApiKey
-                            )}&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(dest)}&mode=driving`;
-                          }
-                          if (mapEmbedMode === 'search') {
-                            return `https://www.google.com/maps/embed/v1/search?key=${encodeURIComponent(
-                              mapsApiKey
-                            )}&q=${encodeURIComponent(dest)}`;
-                          }
-                          return `https://www.google.com/maps/embed/v1/place?key=${encodeURIComponent(
-                            mapsApiKey
-                          )}&q=${encodeURIComponent(dest)}`;
-                        })()}
-                      />
-                    ) : (
+                  mapsApiKey ? (
+                    <GoogleMapsView
+                      apiKey={mapsApiKey}
+                      destination={String(activeForegroundTask.payload.destination || DEFAULT_HOME_ADDRESS)}
+                      defaultHomeAddress={DEFAULT_HOME_ADDRESS}
+                      mode={mapEmbedMode}
+                      userLocation={userLocation}
+                      onModeChange={setMapEmbedMode}
+                    />
+                  ) : (
+                    <div className="my-5 flex-1 rounded-3xl overflow-hidden bg-white/[0.04] flex flex-col">
                       <iframe
                         title="Google Maps Route Preview"
                         className="w-full flex-1 border-0"
@@ -1659,18 +1609,12 @@ export default function App() {
                           String(activeForegroundTask.payload.destination)
                         )}&t=&z=14&ie=UTF8&iwloc=&output=embed`}
                       />
-                    )}
-                    <div className="p-4 text-xs font-light text-white/75 flex items-center justify-between gap-3">
-                      <span className="truncate">{String(activeForegroundTask.payload.destination)}</span>
-                      <span className="text-white/95 shrink-0">
-                        {mapEmbedMode === 'directions'
-                          ? 'Live driving route'
-                          : mapEmbedMode === 'search'
-                            ? 'Nearby results'
-                            : 'Google Maps'}
-                      </span>
+                      <div className="p-4 text-xs font-light text-white/75 flex items-center justify-between gap-3">
+                        <span className="truncate">{String(activeForegroundTask.payload.destination)}</span>
+                        <span className="text-white/95 shrink-0">Google Maps</span>
+                      </div>
                     </div>
-                  </div>
+                  )
                 ) : activeForegroundTask.surfaceType === 'ride' ? (
                   <div className="my-auto p-6 rounded-3xl bg-white/[0.04] space-y-5">
                     <div className="flex items-center justify-between text-xs font-light text-white/60">
