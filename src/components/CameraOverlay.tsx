@@ -940,6 +940,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
 
   return (
     <div
+      data-force-dark="true"
       data-mic-busy={isRecording || isListeningQuestion ? 'true' : undefined}
       className="fixed inset-0 h-[100dvh] z-50 bg-[#05070d] text-white flex flex-col overflow-hidden animate-fade-up select-none"
     >

@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ComputeUtilityResponse, ServiceExecutionDirective } from '../../shared/types';
+import { isLightColor } from '../utils/themeLuminance';
 
 interface ComputeResultOverlayProps {
   backgroundColor: string;
@@ -53,6 +54,7 @@ export const ComputeResultOverlay: React.FC<ComputeResultOverlayProps> = ({
   const [savedFlag, setSavedFlag] = useState(false);
   const [dispatchedFlag, setDispatchedFlag] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const isLightCanvas = isLightColor(backgroundColor);
 
   const hasPythonDetails = Boolean(result.executedPython || result.executionOutput);
 
@@ -212,7 +214,7 @@ export const ComputeResultOverlay: React.FC<ComputeResultOverlayProps> = ({
                       <text
                         x={chartMetrics.labelX}
                         y={centerY + 4}
-                        fill="rgba(255,255,255,0.68)"
+                        fill={isLightCanvas ? 'rgba(15,23,42,0.78)' : 'rgba(255,255,255,0.68)'}
                         fontSize="11"
                         fontWeight="300"
                       >
@@ -224,7 +226,7 @@ export const ComputeResultOverlay: React.FC<ComputeResultOverlayProps> = ({
                         width={chartMetrics.barMaxW}
                         height={chartMetrics.barHeight}
                         rx={chartMetrics.barHeight / 2}
-                        fill="rgba(255,255,255,0.06)"
+                        fill={isLightCanvas ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.06)'}
                       />
                       <rect
                         x={chartMetrics.barStartX}
@@ -232,13 +234,29 @@ export const ComputeResultOverlay: React.FC<ComputeResultOverlayProps> = ({
                         width={barW}
                         height={chartMetrics.barHeight}
                         rx={chartMetrics.barHeight / 2}
-                        fill={isPeak ? 'rgba(186,230,253,0.88)' : 'rgba(255,255,255,0.38)'}
+                        fill={
+                          isPeak
+                            ? isLightCanvas
+                              ? 'rgba(2,132,199,0.88)'
+                              : 'rgba(186,230,253,0.88)'
+                            : isLightCanvas
+                              ? 'rgba(15,23,42,0.34)'
+                              : 'rgba(255,255,255,0.38)'
+                        }
                       />
                       <text
                         x={chartMetrics.valueX}
                         y={centerY + 4}
                         textAnchor="end"
-                        fill={isPeak ? 'rgba(224,242,254,0.96)' : 'rgba(255,255,255,0.82)'}
+                        fill={
+                          isPeak
+                            ? isLightCanvas
+                              ? '#0369a1'
+                              : 'rgba(224,242,254,0.96)'
+                            : isLightCanvas
+                              ? '#0f172a'
+                              : 'rgba(255,255,255,0.82)'
+                        }
                         fontSize="11"
                         fontWeight="400"
                         style={{ fontVariantNumeric: 'tabular-nums' }}

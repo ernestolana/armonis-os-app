@@ -35,8 +35,9 @@ import type {
   TextScaleMode,
 } from '../../shared/types';
 import { formatBatteryDuration } from '../hooks/useOSSettings';
+import { isLightColor } from '../utils/themeLuminance';
 
-export const AMBIENT_SWATCHES = ['#0b0e18', '#0d2238', '#0d2621', '#1a142e', '#2e1616', '#261f12'];
+export const AMBIENT_SWATCHES = ['#0b0e18', '#0d2238', '#0d2621', '#1a142e', '#2e1616', '#f4f3ef'];
 
 const LANGUAGE_LABELS: Record<SpeechLanguageCode, string> = {
   'en-US': 'English',
@@ -102,13 +103,23 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
     </div>
   );
 
+  const isLightCanvas = isLightColor(settings.backgroundColor);
+
   return (
     <div
       onPointerDown={() => onRefreshTimer(hudKind)}
       className={
         isOverlayOpen
-          ? 'fixed bottom-0 left-0 right-0 z-50 bg-gradient-to-t from-[#0b0e18]/95 via-[#0b0e18]/75 to-transparent backdrop-blur-md pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-6 px-6 animate-fade-up'
-          : 'fixed top-0 left-0 right-0 z-50 bg-gradient-to-b from-[#0b0e18]/92 via-[#0b0e18]/65 to-transparent backdrop-blur-md pt-[max(1rem,env(safe-area-inset-top))] pb-6 px-6 animate-fade-up'
+          ? `fixed bottom-0 left-0 right-0 z-50 bg-gradient-to-t ${
+              isLightCanvas
+                ? 'from-[#f4f3ef]/95 via-[#f4f3ef]/80'
+                : 'from-[#0b0e18]/95 via-[#0b0e18]/75'
+            } to-transparent backdrop-blur-md pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-6 px-6 animate-fade-up`
+          : `fixed top-0 left-0 right-0 z-50 bg-gradient-to-b ${
+              isLightCanvas
+                ? 'from-[#f4f3ef]/95 via-[#f4f3ef]/75'
+                : 'from-[#0b0e18]/92 via-[#0b0e18]/65'
+            } to-transparent backdrop-blur-md pt-[max(1rem,env(safe-area-inset-top))] pb-6 px-6 animate-fade-up`
       }
     >
       <div className="max-w-[440px] mx-auto">
@@ -176,8 +187,12 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
                 style={{ backgroundColor: hex }}
                 className={`w-6 h-6 rounded-full transition-transform ${
                   settings.backgroundColor === hex
-                    ? 'scale-125 shadow-[0_0_12px_rgba(255,255,255,0.55)]'
-                    : 'opacity-75 hover:opacity-100'
+                    ? isLightCanvas
+                      ? 'scale-125 shadow-[0_0_12px_rgba(15,23,42,0.45)]'
+                      : 'scale-125 shadow-[0_0_12px_rgba(255,255,255,0.55)]'
+                    : isLightCanvas
+                      ? 'opacity-85 hover:opacity-100 shadow-[0_1px_4px_rgba(15,23,42,0.22)]'
+                      : 'opacity-75 hover:opacity-100'
                 }`}
                 aria-label={`Select canvas ${hex}`}
               />

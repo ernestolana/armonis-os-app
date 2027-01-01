@@ -281,11 +281,26 @@ async function withRetryBackoff<T>(fn: () => Promise<T>, maxRetries = 2): Promis
 const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
 
 const NAMED_COLOR_PALETTE: Array<{ keywords: string[]; hex: string; gradient?: string }> = [
-  { keywords: ['obsidian', 'default', 'pitch', 'charcoal', 'black', 'dark'], hex: '#0b0e18' },
+  { keywords: ['obsidian', 'default', 'pitch', 'charcoal', 'black', 'dark theme', 'dark mode', 'night mode', 'dark'], hex: '#0b0e18' },
   {
     keywords: ['aurora', 'northern lights', 'nebula', 'cosmos', 'space', 'galaxy'],
     hex: '#0b1628',
     gradient: 'radial-gradient(circle at 20% 20%, #14495a 0%, #0d1f3a 45%, #0b0e18 100%)',
+  },
+  {
+    keywords: ['paper', 'ivory', 'cream', 'linen', 'porcelain', 'warm light'],
+    hex: '#f6f2ea',
+    gradient: 'radial-gradient(circle at 75% 18%, #fffdf8 0%, #f6f2ea 55%, #ebe4d6 100%)',
+  },
+  {
+    keywords: ['snow', 'frost', 'ice', 'cloud', 'alabaster', 'cool light'],
+    hex: '#f1f5f9',
+    gradient: 'radial-gradient(circle at 20% 20%, #ffffff 0%, #f1f5f9 55%, #e2e8f0 100%)',
+  },
+  {
+    keywords: ['light theme', 'light mode', 'daylight', 'day mode', 'bright theme', 'white', 'light'],
+    hex: '#f4f3ef',
+    gradient: 'radial-gradient(circle at 25% 15%, #ffffff 0%, #f4f3ef 55%, #e9e6de 100%)',
   },
   {
     keywords: ['sunset', 'dusk', 'horizon', 'twilight glow'],
@@ -754,8 +769,12 @@ function tryExtractAfterDecision(
       return makeSettingResult(decision, 'keyboard_numbers_row', { booleanValue: explicitBool });
     }
 
-    // Background color or ambient mood (100% Free-Tier procedural canvas)
-    if (/\b(background|canvas|theme|wallpaper|mood|ambient)\b/.test(lower)) {
+    // Background color or ambient mood / light & dark themes (100% Free-Tier procedural canvas)
+    if (
+      /\b(background|canvas|theme|wallpaper|mood|ambient|light\s+mode|dark\s+mode|day\s+mode|night\s+mode|daylight)\b/.test(
+        lower
+      )
+    ) {
       const hexLiteral = lower.match(/#[0-9a-f]{6}\b/i);
       if (hexLiteral) {
         return makeSettingResult(decision, 'background_color', { stringValue: hexLiteral[0] });
@@ -1410,7 +1429,7 @@ async function runMapsGroundedQuery(
         tools: [mapsTool],
         store: false,
       },
-      12500
+      5500
     );
 
     const places = extractMapsPlaces(interaction.steps);
@@ -1517,7 +1536,7 @@ async function runWebOrUrlGroundedQuery(
           tools: [{ type: 'url_context' }],
           store: false,
         },
-        12500
+        5500
       );
       const sources = extractSearchCitations(interaction.steps);
       if (!sources.some((s) => s.url === watchUrl)) {
@@ -1568,7 +1587,7 @@ async function runWebOrUrlGroundedQuery(
           tools: [{ type: 'url_context' }],
           store: false,
         },
-        12500
+        5500
       );
       const sources = extractSearchCitations(interaction.steps);
       for (const rawUrl of urls) {
@@ -1616,7 +1635,7 @@ async function runWebOrUrlGroundedQuery(
         tools: [{ type: 'google_search' }],
         store: false,
       },
-      12500
+      5500
     );
 
     const sources = extractSearchCitations(interaction.steps);
@@ -1917,7 +1936,7 @@ Behavioral laws:
 1. SILENT DIRECT EXECUTION: Armonía OS is intuitive and transparent. For ANY direct action (ephemeral_setting, direct_service_execution with a serviceAction, foreground_surface, category_customization, connector_auth, macro_execution), you MUST return spokenReply: "" so the OS executes silently with zero spoken or written confirmation. ONLY return a concise spokenReply when intentType="ambiguous_options" (asking a brief clarifying question alongside the alternatives) OR when the user explicitly asks an informational knowledge question (e.g., under Learn) with no device or service action to perform.
 2. COMPREHENSIVE OS SETTINGS CATALOG (intentType="ephemeral_setting", spokenReply: ""):
    - Sound & Focus: "volume" (numericValue 0-100), "mute" (booleanValue), "dnd" (booleanValue), "voice_replies" (booleanValue), "haptics" (booleanValue), "eyes_free_mode" (booleanValue, humanitarian accessibility narrator mode).
-   - Display & Canvas: "brightness" (numericValue 20-100), "background_color" (6-digit dark hex in stringValue like "#0d2238") or "wallpaper_prompt" (mood keywords in stringValue), "night_shift" (booleanValue, warm blue-light filter), "text_scale" (stringValue: "compact"|"standard"|"large"), "high_contrast" (booleanValue), "grayscale" (booleanValue), "reduce_motion" (booleanValue).
+   - Display & Canvas: "brightness" (numericValue 20-100), "background_color" (6-digit hex in stringValue like "#0d2238" for dark themes or "#f4f3ef" for light/daylight themes) or "wallpaper_prompt" (mood keywords in stringValue), "night_shift" (booleanValue, warm blue-light filter), "text_scale" (stringValue: "compact"|"standard"|"large"), "high_contrast" (booleanValue), "grayscale" (booleanValue), "reduce_motion" (booleanValue).
    - Battery & Power: "check_battery" (shows live battery state of charge HUD), "show_battery_on_home" (booleanValue true to show / false to hide battery percentage on home screen), "battery_saver" (booleanValue), "keep_screen_awake" (booleanValue).
    - Home & Clock: "clock_format" (stringValue: "24h"|"12h"), "show_seconds" (booleanValue), "show_date" (booleanValue), "show_status_indicators" (booleanValue).
    - Connectivity: "wifi" (booleanValue), "bluetooth" (booleanValue), "airplane_mode" (booleanValue), "mobile_data" (booleanValue), "location_services" (booleanValue).
@@ -3371,45 +3390,117 @@ Rules:
         ]
       : promptText;
 
+  const needsLiveSearch =
+    /\b(live\s+rate|exchange\s+rate|fx|forex|currency|convert\s+.*(?:usd|eur|gbp|jpy|cad|aud|mxn|brl|chf|cny|inr|dollars?|euros?|pounds?|yen|pesos?)|(?:usd|eur|gbp|jpy|cad|aud|mxn|brl)\s+to\s+(?:usd|eur|gbp|jpy|cad|aud|mxn|brl)|stock\s+price|share\s+price|ticker|crypto|bitcoin|btc|eth|ethereum|solana|inflation|cpi|interest\s+rate|today'?s|current\s+(?:price|rate|value|market))\b/i.test(
+      cleanPrompt
+    );
+
   const betaAi = getV1BetaClient();
-  const attemptModels = [FREE_TIER_MODELS.primary, FREE_TIER_MODELS.escalation] as const;
 
-  for (const model of attemptModels) {
-    try {
-      const interaction = await createInteractionWithTimeout(
-        betaAi,
-        {
-          model,
-          system_instruction: systemInstruction,
-          input: interactionInput,
-          tools: [{ type: 'code_execution' }, { type: 'google_search' }],
-          store: false,
+  // Single fast 5500 ms models.generateContent attempt with Python codeExecution (+ googleSearch only when live web rates/facts requested)
+  try {
+    const contents =
+      frames.length > 0
+        ? [
+            {
+              role: 'user',
+              parts: [
+                { text: promptText },
+                ...frames.map((frame) => ({
+                  inlineData: {
+                    data: frame.imageBase64,
+                    mimeType: frame.mimeType,
+                  },
+                })),
+              ],
+            },
+          ]
+        : promptText;
+
+    const genResp = await withTimeout(
+      betaAi.models.generateContent({
+        model: FREE_TIER_MODELS.primary,
+        contents,
+        config: {
+          systemInstruction,
+          tools: needsLiveSearch
+            ? [{ codeExecution: {} }, { googleSearch: {} }]
+            : [{ codeExecution: {} }],
         },
-        16000
-      );
+      }),
+      5500,
+      'Gemini Quantitative Code Execution'
+    );
 
-      const artifacts = extractCodeExecutionArtifacts(interaction.steps);
-      const rawOutput = [artifacts.combinedModelText, (interaction.output_text || '').trim()]
-        .filter(Boolean)
-        .join('\n\n');
-      const sources = extractSearchCitations(interaction.steps);
+    const candidate = genResp.candidates?.[0] as
+      | {
+          content?: {
+            parts?: Array<{
+              text?: string;
+              executableCode?: { code?: string };
+              codeExecutionResult?: { output?: string };
+            }>;
+          };
+          groundingMetadata?: {
+            groundingChunks?: Array<{ web?: { title?: string; uri?: string } }>;
+          };
+        }
+      | undefined;
 
-      if (rawOutput || artifacts.executionOutput) {
-        return buildComputeResponseFromOutput(
-          rawOutput,
-          cleanPrompt,
-          artifacts.executedPython ? `${model}+code_execution` : model,
-          artifacts,
-          sources,
-          params.contacts
-        );
+    const parts = candidate?.content?.parts ?? [];
+    const codeBlocks: string[] = [];
+    const outputBlocks: string[] = [];
+    const textBlocks: string[] = [];
+
+    for (const part of parts) {
+      if (part.executableCode?.code?.trim()) {
+        codeBlocks.push(part.executableCode.code.trim());
       }
-    } catch (err) {
-      console.warn(`[geminiService] Quantitative utility attempt on ${model} failed:`, err);
+      if (part.codeExecutionResult?.output?.trim()) {
+        outputBlocks.push(part.codeExecutionResult.output.trim());
+      }
+      if (typeof part.text === 'string' && part.text.trim()) {
+        textBlocks.push(part.text.trim());
+      }
     }
+
+    const sources: GroundedSourceLink[] = [];
+    const seenUrls = new Set<string>();
+    for (const chunk of candidate?.groundingMetadata?.groundingChunks ?? []) {
+      const url = chunk.web?.uri;
+      if (url && /^https?:\/\//i.test(url) && !seenUrls.has(url)) {
+        seenUrls.add(url);
+        sources.push({
+          title: (chunk.web?.title || url).trim(),
+          url,
+        });
+      }
+    }
+
+    const artifacts = {
+      executedPython: codeBlocks.length ? codeBlocks.join('\n\n') : undefined,
+      executionOutput: outputBlocks.length ? outputBlocks.join('\n').trim() : undefined,
+      combinedModelText: textBlocks.join('\n\n').trim(),
+    };
+    const rawOutput = artifacts.combinedModelText || (genResp.text || '').trim();
+
+    if (rawOutput || artifacts.executionOutput) {
+      return buildComputeResponseFromOutput(
+        rawOutput,
+        cleanPrompt,
+        artifacts.executedPython
+          ? `${FREE_TIER_MODELS.primary}+code_execution`
+          : FREE_TIER_MODELS.primary,
+        artifacts,
+        sources,
+        params.contacts
+      );
+    }
+  } catch (err) {
+    console.warn(`[geminiService] Fast codeExecution attempt on ${FREE_TIER_MODELS.primary} fell back:`, err);
   }
 
-  // Graceful direct synthesis fallback when code_execution tool is transiently unavailable
+  // Immediate fast ungrounded Flash-Lite synthesis fallback (6500 ms cap)
   const v1Ai = getV1Client();
   const fallbackInteraction = await createInteractionWithTimeout(
     v1Ai,
@@ -3419,7 +3510,7 @@ Rules:
       input: interactionInput,
       store: false,
     },
-    10000
+    6500
   );
   const fallbackText = (fallbackInteraction.output_text || '').trim();
   return buildComputeResponseFromOutput(
@@ -3502,23 +3593,77 @@ function extractInteractionErrorMessage(interaction: InteractionResponseLike): s
   return 'Background daemon encountered an error.';
 }
 
+interface DaemonJobRecord {
+  id: string;
+  status: DaemonStatus;
+  createdAt: number;
+  summary?: string;
+  sources?: GroundedSourceLink[];
+  error?: string;
+  upstreamInteractionId?: string;
+}
+
+const DAEMON_JOB_TTL_MS = 60 * 60 * 1000;
+const daemonJobStore = new Map<string, DaemonJobRecord>();
+
+function pruneDaemonJobStore(): void {
+  const cutoff = Date.now() - DAEMON_JOB_TTL_MS;
+  for (const [key, entry] of daemonJobStore.entries()) {
+    if (entry.createdAt < cutoff) {
+      daemonJobStore.delete(key);
+    }
+  }
+}
+
 /**
- * Starts an asynchronous Cloud Kernel Daemon backed by Gemini Interactions API `background: true` + `store: true`.
- * Falls back cleanly to a synchronous grounded summary if background mode is rejected or completes immediately.
+ * Starts a truly non-blocking (<30 ms) asynchronous Cloud Kernel Daemon backed by an in-memory
+ * server job store and a background Gemini Interactions API (`background: true`) / fast grounded
+ * Flash-Lite worker.
  */
 export async function startCloudDaemon(prompt: string): Promise<DaemonStartResponse> {
+  pruneDaemonJobStore();
+
   const cleanPrompt = prompt.trim().slice(0, 800);
   const daemonInput = `Perform a thorough, structured, factual research briefing with key findings and comparisons for:\n${cleanPrompt}\n\nKeep the synthesis crisp, clear, and readable in plain paragraphs with concrete facts.`;
 
-  const clientsToTry: Array<{ client: GoogleGenAI; label: string }> = [
-    { client: getV1BetaClient(), label: 'v1beta' },
-    { client: getV1Client(), label: 'v1' },
-  ];
+  const jobId = `daemon-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const record: DaemonJobRecord = {
+    id: jobId,
+    status: 'in_progress',
+    createdAt: Date.now(),
+  };
+  daemonJobStore.set(jobId, record);
 
-  for (const { client } of clientsToTry) {
+  const isCancelled = () => daemonJobStore.get(jobId)?.status === 'cancelled';
+
+  const commitCompletion = (summary: string, sources?: GroundedSourceLink[]) => {
+    const current = daemonJobStore.get(jobId);
+    if (!current || current.status === 'cancelled') return;
+    daemonJobStore.set(jobId, {
+      ...current,
+      status: 'completed',
+      summary: summary.trim() || 'Research briefing ready.',
+      ...(sources && sources.length > 0 ? { sources } : {}),
+    });
+  };
+
+  const commitFailure = (errMsg: string) => {
+    const current = daemonJobStore.get(jobId);
+    if (!current || current.status === 'cancelled') return;
+    daemonJobStore.set(jobId, {
+      ...current,
+      status: 'failed',
+      error: errMsg,
+    });
+  };
+
+  // Fire-and-forget async worker (never blocks HTTP response)
+  void (async () => {
+    // 1. Attempt Gemini Interactions API background: true execution first
     try {
+      const betaAi = getV1BetaClient();
       const interaction = await createInteractionWithTimeout(
-        client,
+        betaAi,
         {
           model: FREE_TIER_MODELS.escalation,
           input: daemonInput,
@@ -3526,74 +3671,138 @@ export async function startCloudDaemon(prompt: string): Promise<DaemonStartRespo
           background: true,
           store: true,
         },
-        12500
+        8000
       );
 
+      if (isCancelled()) return;
+
       const status = normalizeDaemonStatus(interaction.status);
-      const summary = extractCombinedInteractionText(interaction);
-      const sources = extractSearchCitations(interaction.steps);
+      const immediateSummary = extractCombinedInteractionText(interaction);
+      const immediateSources = extractSearchCitations(interaction.steps);
 
-      if (interaction.id) {
-        return {
-          interactionId: interaction.id,
-          status: summary && status === 'completed' ? 'completed' : status,
-          ...(summary ? { immediateSummary: summary } : {}),
-          ...(sources.length ? { sources } : {}),
-          model: `${FREE_TIER_MODELS.escalation}+background`,
-        };
+      if (status === 'completed' && immediateSummary) {
+        commitCompletion(immediateSummary, immediateSources);
+        return;
       }
-    } catch (err) {
-      console.warn('[geminiService] Background daemon create attempt fell back:', err);
-    }
-  }
 
-  // Graceful synchronous fallback so background research never fails on restricted routes
-  try {
-    const betaAi = getV1BetaClient();
-    const syncInteraction = await createInteractionWithTimeout(
-      betaAi,
-      {
-        model: FREE_TIER_MODELS.escalation,
-        input: daemonInput,
-        tools: [{ type: 'google_search' }],
-        store: false,
-      },
-      12500
-    );
-    const summary = extractCombinedInteractionText(syncInteraction) || 'Research summary ready.';
-    const sources = extractSearchCitations(syncInteraction.steps);
-    return {
-      interactionId: syncInteraction.id || `daemon-sync-${Date.now()}`,
-      status: 'completed',
-      immediateSummary: summary,
-      ...(sources.length ? { sources } : {}),
-      model: `${FREE_TIER_MODELS.escalation}+google_search`,
-    };
-  } catch {
-    const v1Ai = getV1Client();
-    const fallback = await createInteractionWithTimeout(
-      v1Ai,
-      {
-        model: FREE_TIER_MODELS.primary,
-        input: daemonInput,
-        store: false,
-      },
-      9000
-    );
-    const summary = extractCombinedInteractionText(fallback) || 'Research summary ready.';
-    return {
-      interactionId: fallback.id || `daemon-local-${Date.now()}`,
-      status: 'completed',
-      immediateSummary: summary,
-      model: `${FREE_TIER_MODELS.primary}:sync-fallback`,
-    };
-  }
+      if (interaction.id && status === 'in_progress') {
+        const cur = daemonJobStore.get(jobId);
+        if (cur && cur.status !== 'cancelled') {
+          cur.upstreamInteractionId = interaction.id;
+        }
+        const interactionsApi = (betaAi as unknown as {
+          interactions: { get: (interactionId: string) => Promise<InteractionResponseLike> };
+        }).interactions;
+
+        for (let attempt = 0; attempt < 8; attempt++) {
+          await new Promise((r) => setTimeout(r, 2500));
+          if (isCancelled()) return;
+          try {
+            const polled = await withTimeout(
+              interactionsApi.get(interaction.id),
+              6000,
+              'Gemini Interactions Background Poll'
+            );
+            if (isCancelled()) return;
+            const polledStatus = normalizeDaemonStatus(polled.status);
+            const polledSummary = extractCombinedInteractionText(polled);
+            const polledSources = extractSearchCitations(polled.steps);
+            if (polledStatus === 'completed' && polledSummary) {
+              commitCompletion(polledSummary, polledSources);
+              return;
+            }
+            if (polledStatus === 'failed' || polledStatus === 'cancelled') {
+              break;
+            }
+          } catch {
+            break;
+          }
+        }
+      }
+    } catch (bgErr) {
+      console.warn('[geminiService] Background daemon upstream attempt fell back to fast synthesis:', bgErr);
+    }
+
+    if (isCancelled()) return;
+
+    // 2. Fast grounded search synthesis fallback (5500 ms cap)
+    try {
+      const betaAi = getV1BetaClient();
+      const grounded = await createInteractionWithTimeout(
+        betaAi,
+        {
+          model: FREE_TIER_MODELS.escalation,
+          input: daemonInput,
+          tools: [{ type: 'google_search' }],
+          store: false,
+        },
+        5500
+      );
+      if (isCancelled()) return;
+      const summary = extractCombinedInteractionText(grounded);
+      const sources = extractSearchCitations(grounded.steps);
+      if (summary) {
+        commitCompletion(summary, sources);
+        return;
+      }
+    } catch {
+      // Proceed to fast ungrounded Flash-Lite synthesis
+    }
+
+    if (isCancelled()) return;
+
+    // 3. Fast ungrounded Flash-Lite synthesis fallback (6500 ms cap)
+    try {
+      const v1Ai = getV1Client();
+      const direct = await createInteractionWithTimeout(
+        v1Ai,
+        {
+          model: FREE_TIER_MODELS.primary,
+          input: daemonInput,
+          store: false,
+        },
+        6500
+      );
+      if (isCancelled()) return;
+      commitCompletion(extractCombinedInteractionText(direct) || 'Research briefing ready.');
+    } catch (finalErr: unknown) {
+      const msg = finalErr instanceof Error ? finalErr.message : 'Background daemon failed to complete.';
+      commitFailure(msg);
+    }
+  })();
+
+  return {
+    interactionId: jobId,
+    status: 'in_progress',
+    model: `${FREE_TIER_MODELS.escalation}+background`,
+  };
 }
 
 /**
- * Polls an asynchronous Interactions API background execution job via `interactions.get(id)`.
+ * Polls an asynchronous Cloud Kernel Daemon job from the server job store (or upstream Interactions API
+ * for non-synthetic upstream IDs). Never sends synthetic `daemon-*` IDs to `interactions.get(id)`.
  */
 export async function pollCloudDaemon(id: string): Promise<DaemonPollResponse> {
+  pruneDaemonJobStore();
+
+  if (daemonJobStore.has(id) || id.startsWith('daemon-')) {
+    const job = daemonJobStore.get(id);
+    if (!job) {
+      return {
+        id,
+        status: 'failed',
+        error: 'Background daemon job expired or is no longer active.',
+      };
+    }
+    return {
+      id: job.id,
+      status: job.status,
+      ...(job.summary ? { summary: job.summary } : {}),
+      ...(job.sources && job.sources.length > 0 ? { sources: job.sources } : {}),
+      ...(job.error ? { error: job.error } : {}),
+    };
+  }
+
   const clientsToTry = [getV1BetaClient(), getV1Client()];
   let lastError: unknown;
 
@@ -3628,9 +3837,31 @@ export async function pollCloudDaemon(id: string): Promise<DaemonPollResponse> {
 }
 
 /**
- * Cancels an asynchronous Interactions API background execution job via `interactions.cancel(id)`.
+ * Cancels an active Cloud Kernel Daemon in the local job store (and best-effort cancels any linked
+ * upstream Interactions API execution without blocking).
  */
 export async function cancelCloudDaemon(id: string): Promise<{ id: string; status: 'cancelled' }> {
+  if (daemonJobStore.has(id) || id.startsWith('daemon-')) {
+    const job = daemonJobStore.get(id);
+    if (job) {
+      const upstreamId = job.upstreamInteractionId;
+      daemonJobStore.set(id, { ...job, status: 'cancelled' });
+      if (upstreamId) {
+        void (async () => {
+          try {
+            const interactionsApi = (getV1BetaClient() as unknown as {
+              interactions: { cancel: (interactionId: string) => Promise<InteractionResponseLike> };
+            }).interactions;
+            await withTimeout(interactionsApi.cancel(upstreamId), 5000, 'Gemini Interactions Cancel');
+          } catch {
+            // Best-effort upstream cancellation
+          }
+        })();
+      }
+    }
+    return { id, status: 'cancelled' };
+  }
+
   const clientsToTry = [getV1BetaClient(), getV1Client()];
   for (const client of clientsToTry) {
     try {

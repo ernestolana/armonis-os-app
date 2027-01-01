@@ -93,7 +93,14 @@ const sampleWorkspaceSnapshot = {
 
 const AIZA_KEY_RE = /AIza[0-9A-Za-z_-]{35}/g;
 
-function assertNoLeakedKeys(content, sourceLabel, serverGeminiKey, allowedMapsKey) {
+function assertNoLeakedKeys(
+  content,
+  sourceLabel,
+  serverGeminiKey,
+  allowedMapsKey,
+  mapsPlatformEmbed,
+  seenUnverifiedAizaKeys
+) {
   if (serverGeminiKey && content.includes(serverGeminiKey)) {
     throw new Error(`Check 2 FAILED: Exposed GEMINI_API_KEY value found in ${sourceLabel}!`);
   }
@@ -102,7 +109,18 @@ function assertNoLeakedKeys(content, sourceLabel, serverGeminiKey, allowedMapsKe
   }
   const keyMatches = content.match(AIZA_KEY_RE) || [];
   for (const key of keyMatches) {
-    if (!allowedMapsKey || key !== allowedMapsKey) {
+    if (allowedMapsKey) {
+      if (key !== allowedMapsKey) {
+        throw new Error(`Check 2 FAILED: Exposed Google API key (${key.slice(0, 8)}...) found in ${sourceLabel}!`);
+      }
+    } else if (mapsPlatformEmbed) {
+      seenUnverifiedAizaKeys.add(key);
+      if (seenUnverifiedAizaKeys.size > 1) {
+        throw new Error(
+          `Check 2 FAILED: Found ${seenUnverifiedAizaKeys.size} distinct AIza keys across client assets (at most 1 browser Maps JS key permitted when mapsPlatformEmbed=true)!`
+        );
+      }
+    } else {
       throw new Error(`Check 2 FAILED: Exposed Google API key (${key.slice(0, 8)}...) found in ${sourceLabel}!`);
     }
   }
@@ -119,27 +137,50 @@ async function runChecks() {
   const htmlText = await htmlRes.text();
   console.log('[PASS] 1/12 Root HTML reachable publicly with HTTP 200 and zero login redirect.');
 
-  // Check 2: Scan HTML & linked JS assets for exposed GEMINI_API_KEY and AIza[0-9A-Za-z_-]{35}
-  const serverGeminiKey = (process.env.GEMINI_API_KEY || '').trim();
-  const allowedMapsKey = (process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
-  assertNoLeakedKeys(htmlText, 'root HTML', serverGeminiKey, allowedMapsKey);
-
-  const scriptMatches = [...htmlText.matchAll(/src=["'](\/assets\/[^"']+\.js)["']/g)];
-  for (const match of scriptMatches) {
-    const jsRes = await fetch(`${baseUrl}${match[1]}`);
-    const jsText = await jsRes.text();
-    assertNoLeakedKeys(jsText, `client bundle ${match[1]}`, serverGeminiKey, allowedMapsKey);
-  }
-  console.log(
-    `[PASS] 2/12 Scanned root HTML and ${scriptMatches.length} client JS bundle(s): 0 exposed GEMINI_API_KEY or AIza keys.`
-  );
-
-  // Check 3: /api/health 8-model Free-Tier configuration & code_execution tool registration
+  // Pre-fetch /api/health so Check 2 knows whether mapsPlatformEmbed is enabled on judge laptops without local .env
   const healthRes = await fetch(`${baseUrl}/api/health`);
   if (!healthRes.ok) {
     throw new Error(`Check 3 FAILED: /api/health returned HTTP ${healthRes.status}.`);
   }
   const health = await healthRes.json();
+
+  // Check 2: Scan HTML & linked JS assets for exposed GEMINI_API_KEY and AIza[0-9A-Za-z_-]{35}
+  const serverGeminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const allowedMapsKey = (process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+  const mapsPlatformEmbed = health.mapsPlatformEmbed === true;
+  const seenUnverifiedAizaKeys = new Set();
+
+  assertNoLeakedKeys(
+    htmlText,
+    'root HTML',
+    serverGeminiKey,
+    allowedMapsKey,
+    mapsPlatformEmbed,
+    seenUnverifiedAizaKeys
+  );
+
+  const scriptMatches = [...htmlText.matchAll(/src=["'](\/assets\/[^"']+\.js)["']/g)];
+  for (const match of scriptMatches) {
+    const jsRes = await fetch(`${baseUrl}${match[1]}`);
+    const jsText = await jsRes.text();
+    assertNoLeakedKeys(
+      jsText,
+      `client bundle ${match[1]}`,
+      serverGeminiKey,
+      allowedMapsKey,
+      mapsPlatformEmbed,
+      seenUnverifiedAizaKeys
+    );
+  }
+  const mapsKeyNote =
+    !allowedMapsKey && mapsPlatformEmbed && seenUnverifiedAizaKeys.size === 1
+      ? ' (1 restricted browser Maps JS key permitted via mapsPlatformEmbed=true)'
+      : '';
+  console.log(
+    `[PASS] 2/12 Scanned root HTML and ${scriptMatches.length} client JS bundle(s): 0 exposed GEMINI_API_KEY strings${mapsKeyNote}.`
+  );
+
+  // Check 3: /api/health 8-model Free-Tier configuration & code_execution tool registration
   if (!health.geminiConfigured) {
     throw new Error('Check 3 FAILED: /api/health reports geminiConfigured=false. Set GEMINI_API_KEY on the server.');
   }

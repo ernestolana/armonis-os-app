@@ -108,7 +108,7 @@ function pickSupportedAudioMime(): string {
 }
 
 export const LiveCoPilotOverlay: React.FC<LiveCoPilotOverlayProps> = ({
-  backgroundColor,
+  backgroundColor: _backgroundColor,
   initialSource = 'camera',
   eyesFreeMode = false,
   onSaveToMemory,
@@ -859,8 +859,9 @@ export const LiveCoPilotOverlay: React.FC<LiveCoPilotOverlayProps> = ({
 
   return (
     <div
-      style={{ backgroundColor }}
-      className="absolute inset-0 z-30 flex flex-col min-h-0 overflow-hidden animate-fade-up"
+      data-force-dark="true"
+      style={{ backgroundColor: '#05070d' }}
+      className="absolute inset-0 z-30 flex flex-col min-h-0 overflow-hidden animate-fade-up text-white"
     >
       {/* Full-Bleed Live Visual Feed (Camera Lens or Screen Co-Worker) */}
       <div className="relative flex-1 min-h-0 bg-black overflow-hidden">

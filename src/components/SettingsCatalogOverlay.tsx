@@ -13,6 +13,7 @@ import type {
   SemanticSettingMatch,
 } from '../../shared/types';
 import { formatBatteryDuration } from '../hooks/useOSSettings';
+import { isLightColor } from '../utils/themeLuminance';
 import { AMBIENT_SWATCHES } from './EphemeralSettingHUD';
 
 interface SettingsCatalogOverlayProps {
@@ -443,8 +444,12 @@ export const SettingsCatalogOverlay: React.FC<SettingsCatalogOverlayProps> = ({
                               style={{ backgroundColor: hex }}
                               className={`w-5 h-5 rounded-full transition-transform ${
                                 settings.backgroundColor === hex
-                                  ? 'scale-125 shadow-[0_0_12px_rgba(255,255,255,0.55)]'
-                                  : 'opacity-70 hover:opacity-100'
+                                  ? isLightColor(settings.backgroundColor)
+                                    ? 'scale-125 shadow-[0_0_12px_rgba(15,23,42,0.45)]'
+                                    : 'scale-125 shadow-[0_0_12px_rgba(255,255,255,0.55)]'
+                                  : isLightColor(settings.backgroundColor)
+                                    ? 'opacity-85 hover:opacity-100 shadow-[0_1px_4px_rgba(15,23,42,0.22)]'
+                                    : 'opacity-70 hover:opacity-100'
                               }`}
                               aria-label={`Canvas ${hex}`}
                             />

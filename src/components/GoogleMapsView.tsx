@@ -571,14 +571,20 @@ function MapSurfaceContent({
 
         {/* Boundaryless Top Gradient Route / Loading Readout */}
         {!showIframeFallback && mapState.loading && (
-          <div className="pointer-events-none absolute top-0 left-0 right-0 px-3 py-2.5 bg-gradient-to-b from-[#0b0e18]/85 to-transparent text-[11px] font-light text-white/85 flex items-center gap-2">
+          <div
+            data-force-dark="true"
+            className="pointer-events-none absolute top-0 left-0 right-0 px-3 py-2.5 bg-gradient-to-b from-[#0b0e18]/85 to-transparent text-[11px] font-light text-white/85 flex items-center gap-2"
+          >
             <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
             <span>{mode === 'directions' ? 'Computing route...' : 'Locating...'}</span>
           </div>
         )}
 
         {!showIframeFallback && !mapState.loading && (durationText || distanceText) && mode === 'directions' && (
-          <div className="pointer-events-none absolute top-0 left-0 right-0 px-3 py-2.5 bg-gradient-to-b from-[#0b0e18]/88 to-transparent text-xs font-light text-white flex items-center gap-2">
+          <div
+            data-force-dark="true"
+            className="pointer-events-none absolute top-0 left-0 right-0 px-3 py-2.5 bg-gradient-to-b from-[#0b0e18]/88 to-transparent text-xs font-light text-white flex items-center gap-2"
+          >
             <Navigation className="w-3.5 h-3.5 text-sky-300 shrink-0" />
             <span className="font-normal text-sky-200">{durationText}</span>
             {distanceText && <span className="text-white/60">· {distanceText}</span>}
@@ -586,7 +592,10 @@ function MapSurfaceContent({
         )}
 
         {!showIframeFallback && !mapState.loading && mapState.error && (
-          <div className="absolute bottom-0 left-0 right-0 px-3 py-2.5 bg-gradient-to-t from-[#0b0e18]/92 via-[#0b0e18]/75 to-transparent text-xs font-light text-amber-200/90 flex items-center justify-between gap-3">
+          <div
+            data-force-dark="true"
+            className="absolute bottom-0 left-0 right-0 px-3 py-2.5 bg-gradient-to-t from-[#0b0e18]/92 via-[#0b0e18]/75 to-transparent text-xs font-light text-amber-200/90 flex items-center justify-between gap-3"
+          >
             <span className="leading-snug">{mapState.error}</span>
             <a
               href={externalMapsUrl}

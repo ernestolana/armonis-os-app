@@ -149,6 +149,12 @@ export function resolveOfflineCommand(
         : Math.min(100, settings.brightness + 20);
     return makeOfflineSetting('brightness', { numericValue: val });
   }
+  if (/\b(light\s+(?:theme|mode)|day\s+mode|daylight|white\s+(?:background|canvas|theme))\b/.test(lower)) {
+    return makeOfflineSetting('background_color', { stringValue: '#f4f3ef' });
+  }
+  if (/\b(dark\s+(?:theme|mode)|night\s+mode|obsidian(?:\s+(?:background|canvas|theme))?)\b/.test(lower)) {
+    return makeOfflineSetting('background_color', { stringValue: '#0b0e18' });
+  }
 
   // 3. Local Memory Vault Save
   const saveMatch = cleaned.match(

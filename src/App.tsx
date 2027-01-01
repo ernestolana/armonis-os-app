@@ -75,6 +75,7 @@ import { ComputeResultOverlay } from './components/ComputeResultOverlay';
 import { WorkspaceOverlay } from './components/WorkspaceOverlay';
 import { resolveOfflineCommand } from './utils/offlineKernel';
 import { maskSensitiveText, rehydrateObjectStrings } from './utils/privacyShield';
+import { isLightColor } from './utils/themeLuminance';
 import { usePWAInstall } from './hooks/usePWAInstall';
 
 type ActiveOverlay =
@@ -1981,6 +1982,7 @@ export default function App() {
     .join(' ');
 
   const pauseSecondsLabel = (settings.speechPauseMs / 1000).toFixed(1).replace(/\.0$/, '');
+  const isLightCanvas = isLightColor(backgroundColor);
 
   return (
     <>
@@ -1999,6 +2001,7 @@ export default function App() {
       )}
 
       <div
+        data-theme={isLightCanvas ? 'light' : 'dark'}
         data-reduce-motion={settings.reduceMotion ? 'true' : undefined}
         style={{
           backgroundColor,
@@ -2037,7 +2040,9 @@ export default function App() {
               <div
                 className={`pointer-events-none fixed top-0 left-0 right-0 z-[70] pt-[max(0.75rem,env(safe-area-inset-top))] px-5 transition animate-fade-up ${
                   hasText
-                    ? 'pb-3 bg-gradient-to-b from-[#0b0e18]/85 via-[#0b0e18]/50 to-transparent backdrop-blur-sm'
+                    ? isLightCanvas
+                      ? 'pb-3 bg-gradient-to-b from-[#f4f3ef]/92 via-[#f4f3ef]/65 to-transparent backdrop-blur-sm'
+                      : 'pb-3 bg-gradient-to-b from-[#0b0e18]/85 via-[#0b0e18]/50 to-transparent backdrop-blur-sm'
                     : ''
                 }`}
               >
@@ -2294,9 +2299,18 @@ export default function App() {
                 >
                   <defs>
                     <linearGradient id="armoniaOrbitalGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="rgba(186, 230, 253, 0.9)" />
-                      <stop offset="45%" stopColor="rgba(255, 255, 255, 0.25)" />
-                      <stop offset="100%" stopColor="rgba(186, 230, 253, 0)" />
+                      <stop
+                        offset="0%"
+                        stopColor={isLightCanvas ? 'rgba(2, 132, 199, 0.85)' : 'rgba(186, 230, 253, 0.9)'}
+                      />
+                      <stop
+                        offset="45%"
+                        stopColor={isLightCanvas ? 'rgba(15, 23, 42, 0.3)' : 'rgba(255, 255, 255, 0.25)'}
+                      />
+                      <stop
+                        offset="100%"
+                        stopColor={isLightCanvas ? 'rgba(2, 132, 199, 0)' : 'rgba(186, 230, 253, 0)'}
+                      />
                     </linearGradient>
                   </defs>
                   <circle
@@ -2304,7 +2318,7 @@ export default function App() {
                     cy="60"
                     r="55"
                     fill="none"
-                    stroke="rgba(255, 255, 255, 0.08)"
+                    stroke={isLightCanvas ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.08)'}
                     strokeWidth="1"
                   />
                   <path
@@ -2317,16 +2331,20 @@ export default function App() {
                   <path
                     d="M 60 115 A 55 55 0 0 1 16 92"
                     fill="none"
-                    stroke="rgba(255, 255, 255, 0.35)"
+                    stroke={isLightCanvas ? 'rgba(15, 23, 42, 0.35)' : 'rgba(255, 255, 255, 0.35)'}
                     strokeWidth="1.2"
                     strokeLinecap="round"
                   />
                 </svg>
 
-                {/* Translucent obsidian glass portal core */}
+                {/* Translucent glass portal core */}
                 <span
                   aria-hidden="true"
-                  className="relative w-full h-full rounded-full bg-gradient-to-b from-white/[0.11] via-white/[0.04] to-white/[0.02] backdrop-blur-2xl shadow-[0_8px_32px_rgba(0,0,0,0.45),0_0_28px_rgba(148,210,255,0.16)] group-hover:shadow-[0_8px_36px_rgba(0,0,0,0.5),0_0_34px_rgba(186,230,253,0.28)] transition-all duration-300"
+                  className={`relative w-full h-full rounded-full backdrop-blur-2xl transition-all duration-300 ${
+                    isLightCanvas
+                      ? 'bg-gradient-to-b from-slate-900/[0.08] via-slate-900/[0.04] to-slate-900/[0.02] shadow-[0_8px_28px_rgba(15,23,42,0.14),0_0_24px_rgba(2,132,199,0.12)] group-hover:shadow-[0_10px_32px_rgba(15,23,42,0.2),0_0_28px_rgba(2,132,199,0.22)]'
+                      : 'bg-gradient-to-b from-white/[0.11] via-white/[0.04] to-white/[0.02] shadow-[0_8px_32px_rgba(0,0,0,0.45),0_0_28px_rgba(148,210,255,0.16)] group-hover:shadow-[0_8px_36px_rgba(0,0,0,0.5),0_0_34px_rgba(186,230,253,0.28)]'
+                  }`}
                 />
               </button>
             </div>
@@ -3304,7 +3322,10 @@ export default function App() {
 
         {/* OVERLAY 4: FOREGROUND SERVICE VIEW (Full-Screen Cinema OR Summoned Ride / Map) */}
         {overlay === 'foreground_task' && activeForegroundTask && (
-          <div className="fixed inset-0 h-[100dvh] z-50 bg-[#0b0e18] flex flex-col justify-between overflow-hidden animate-fade-up">
+          <div
+            data-force-dark="true"
+            className="fixed inset-0 h-[100dvh] z-50 bg-[#0b0e18] text-white flex flex-col justify-between overflow-hidden animate-fade-up"
+          >
             {activeForegroundTask.surfaceType === 'video' ? (
               <div
                 onClick={() => setShowVideoControls((s) => !s)}

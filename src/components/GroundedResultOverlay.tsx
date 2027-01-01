@@ -210,7 +210,10 @@ export const GroundedResultOverlay: React.FC<GroundedResultOverlayProps> = ({
                   className="group w-full flex items-start gap-3.5 text-left transition"
                 >
                   {/* Left-Aligned 16:9 Thumbnail */}
-                  <div className="relative w-32 h-[72px] rounded-md overflow-hidden bg-black/50 shrink-0">
+                  <div
+                    data-force-dark="true"
+                    className="relative w-32 h-[72px] rounded-md overflow-hidden bg-black/50 shrink-0"
+                  >
                     <img
                       src={video.thumbnailUrl}
                       alt={video.title}
