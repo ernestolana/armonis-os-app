@@ -1,0 +1,170 @@
+import type {
+  VerbCategory,
+  ConnectorProfile,
+  ContactAffinity,
+  MediaCatalogItem,
+} from '../../shared/types';
+
+export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
+  {
+    id: 'connect',
+    verb: 'Connect',
+    samplePrompts: [
+      "Tell my girlfriend I'm coming in 30 minutes",
+      'Send a quick check-in to Carlos',
+    ],
+  },
+  {
+    id: 'move',
+    verb: 'Move',
+    samplePrompts: [
+      'I want to go home',
+      'Show my ride',
+      'Show my map',
+    ],
+  },
+  {
+    id: 'do',
+    verb: 'Do',
+    samplePrompts: [
+      'Volume to 50%',
+      'Brightness to 75%',
+      'Background color to deep ocean blue',
+    ],
+  },
+  {
+    id: 'watch',
+    verb: 'Watch',
+    samplePrompts: [
+      'I want to watch The Smurfs movie',
+      'Watch Cosmos Odyssey',
+    ],
+  },
+  {
+    id: 'create',
+    verb: 'Create',
+    samplePrompts: [
+      'Capture a voice memo in FocusNotes',
+      'Background color to warm ember',
+    ],
+  },
+  {
+    id: 'learn',
+    verb: 'Learn',
+    samplePrompts: [
+      'Explain solid-state batteries in one sentence',
+    ],
+  },
+  {
+    id: 'plan',
+    verb: 'Plan',
+    samplePrompts: [
+      'Add category Meditate',
+      'Background color to obsidian',
+    ],
+  },
+];
+
+export const DEFAULT_CONNECTORS: ConnectorProfile[] = [
+  {
+    id: 'google-maps',
+    name: 'Google Maps',
+    verbId: 'move',
+    connected: true,
+    isPreferred: true,
+    description: 'Turn-by-turn route guidance via Google Maps Platform',
+  },
+  {
+    id: 'routeflow',
+    name: 'RouteFlow Live',
+    verbId: 'move',
+    connected: true,
+    description: 'Community real-time traffic and hazard routing',
+  },
+  {
+    id: 'veloride',
+    name: 'VeloRide',
+    verbId: 'move',
+    connected: true,
+    description: 'On-demand background ride-hailing service',
+  },
+  {
+    id: 'pulsechat',
+    name: 'PulseChat',
+    verbId: 'connect',
+    connected: true,
+    isPreferred: true,
+    description: 'Encrypted instant messaging connector',
+  },
+  {
+    id: 'directsms',
+    name: 'DirectSMS',
+    verbId: 'connect',
+    connected: true,
+    description: 'Carrier text messaging fallback',
+  },
+  {
+    id: 'cinestream',
+    name: 'CineStream',
+    verbId: 'watch',
+    connected: true,
+    isPreferred: true,
+    description: 'Primary 4K cinema streaming subscription',
+  },
+  {
+    id: 'auravideo',
+    name: 'AuraVideo+',
+    verbId: 'watch',
+    connected: true,
+    description: 'Secondary connected streaming catalog',
+  },
+  {
+    id: 'focusnotes',
+    name: 'FocusNotes Cloud',
+    verbId: 'create',
+    connected: false,
+    description: 'One-time OAuth cloud note and voice memo vault',
+  },
+];
+
+export const DEFAULT_CONTACTS: ContactAffinity[] = [
+  {
+    id: 'c-sofia',
+    name: 'Sofia',
+    relation: 'girlfriend',
+    preferredConnectorId: 'pulsechat',
+    affinityScore: 0.94,
+    handle: '@sofia.m',
+  },
+  {
+    id: 'c-carlos',
+    name: 'Carlos',
+    relation: 'teammate',
+    preferredConnectorId: 'directsms',
+    affinityScore: 0.81,
+    handle: '+1-555-0148',
+  },
+];
+
+export const DEFAULT_MEDIA_CATALOG: MediaCatalogItem[] = [
+  {
+    id: 'm-forest-folk',
+    title: 'Blue Forest Tales (Open Animated Feature)',
+    aliases: ['the smurfs movie', 'smurfs', 'animated movie', 'blue forest'],
+    availableOn: ['cinestream', 'auravideo'],
+    streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+    durationLabel: '9 min • CC-BY Open Cinema Stream',
+    synopsis: 'Open-licensed animated showcase streamed seamlessly via your preferred CineStream connector.',
+  },
+  {
+    id: 'm-sintel',
+    title: 'Cosmos & Dragon Odyssey (Sintel Open Film)',
+    aliases: ['cosmos odyssey', 'sintel', 'fantasy movie'],
+    availableOn: ['cinestream', 'auravideo'],
+    streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+    durationLabel: '14 min • CC-BY Open Cinema Stream',
+    synopsis: 'Epic open-licensed animated short playing full-screen without app clutter.',
+  },
+];
+
+export const DEFAULT_HOME_ADDRESS = 'Av. Cevallos & Mera, Ambato, Ecuador';

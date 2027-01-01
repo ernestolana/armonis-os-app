@@ -1,0 +1,1313 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Volume2,
+  Sun,
+  Navigation,
+  Car,
+  MessageSquare,
+  Play,
+  Pause,
+  X,
+  Delete,
+  CornerDownLeft,
+  VolumeX,
+} from 'lucide-react';
+import type {
+  AmbiguityOption,
+  BackgroundTask,
+  ConnectorProfile,
+  OSInterpretationResult,
+  ServiceExecutionDirective,
+  VerbCategory,
+} from '../shared/types';
+import {
+  DEFAULT_CONNECTORS,
+  DEFAULT_CONTACTS,
+  DEFAULT_HOME_ADDRESS,
+  DEFAULT_MEDIA_CATALOG,
+  DEFAULT_VERB_CATEGORIES,
+} from './data/defaultProfile';
+import { useVoiceEngine } from './hooks/useVoiceEngine';
+
+type ActiveOverlay = 'none' | 'categories' | 'live_chat' | 'ambiguity' | 'foreground_task' | 'auth_modal';
+type EphemeralHUDKind = 'volume' | 'brightness' | 'background_color' | null;
+
+const KEYBOARD_NUMBERS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+const KEYBOARD_ROWS = [
+  ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
+  ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'],
+  ['z', 'x', 'c', 'v', 'b', 'n', 'm', '%'],
+];
+
+const AMBIENT_SWATCHES = ['#0b0e18', '#0d2238', '#0d2621', '#1a142e', '#2e1616', '#261f12'];
+
+/**
+ * Isolated memoized Clock + Date component so the 1-second timer tick
+ * never triggers re-renders of App or the voice/audio hooks.
+ */
+const LiveClock = React.memo(function LiveClock() {
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const timeString = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  const dateString = now.toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+  });
+
+  return (
+    <>
+      <div className="tracking-tight font-extralight text-7xl sm:text-8xl text-white/95 tabular-nums">
+        {timeString}
+      </div>
+      <div className="mt-2.5 text-sm sm:text-base font-light tracking-wide text-white/50">
+        {dateString}
+      </div>
+    </>
+  );
+});
+
+/**
+ * Vector emblem of the Armonía OS mark (open circular ring intersected by a smooth harmonic wave).
+ * Rendered borderlessly so it floats cleanly over any dynamic background canvas.
+ */
+function ArmoniaLogoMark({ className = 'w-16 h-16' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 100 100"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-hidden="true"
+    >
+      <path
+        d="M 19.8 43.2 A 31 31 0 0 1 80.5 44.5"
+        stroke="currentColor"
+        strokeWidth="3.2"
+        strokeLinecap="round"
+      />
+      <path
+        d="M 80.3 56.8 A 31 31 0 0 1 19.9 57.2"
+        stroke="currentColor"
+        strokeWidth="3.2"
+        strokeLinecap="round"
+      />
+      <path
+        d="M 7 50.5 C 12 54.5, 18 54.5, 24 49 C 30 43.5, 34 38.5, 40 38.5 C 47 38.5, 53 60.5, 62 60.5 C 69 60.5, 75 45.5, 84 45.5 C 88 45.5, 91 47.5, 93.5 49.5"
+        stroke="currentColor"
+        strokeWidth="3.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export default function App() {
+  // Minimalist OS State (no dedicated settings button, zero borders anywhere)
+  const [volume, setVolume] = useState(70);
+  const [brightness, setBrightness] = useState(95);
+  const [backgroundColor, setBackgroundColor] = useState('#0b0e18');
+  const [wallpaperDataUrl, setWallpaperDataUrl] = useState<string | null>(null);
+  const [dnd, setDnd] = useState(false);
+
+  // Verbs, Connectors, and Background Tasks
+  const [categories, setCategories] = useState<VerbCategory[]>(DEFAULT_VERB_CATEGORIES);
+  const [connectors, setConnectors] = useState<ConnectorProfile[]>(DEFAULT_CONNECTORS);
+  const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTask[]>([]);
+  const [foregroundTaskId, setForegroundTaskId] = useState<string | null>(null);
+  const [pendingAuthConnector, setPendingAuthConnector] = useState<ConnectorProfile | null>(null);
+  const [pendingUtteranceAfterAuth, setPendingUtteranceAfterAuth] = useState<string>('');
+
+  // Interaction & Overlay State
+  const [overlay, setOverlay] = useState<ActiveOverlay>('none');
+  const [showOnScreenKeyboard, setShowOnScreenKeyboard] = useState(false);
+  const [showNumbersRow, setShowNumbersRow] = useState(false);
+  const [textDraft, setTextDraft] = useState('');
+  const [resolvingUtterance, setResolvingUtterance] = useState('');
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [briefStatusReply, setBriefStatusReply] = useState<string>('');
+  const [ambiguityOptions, setAmbiguityOptions] = useState<AmbiguityOption[]>([]);
+  const [previousInteractionId, setPreviousInteractionId] = useState<string | undefined>(undefined);
+
+  // Async Request Cancellation & Ordering Guards
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  // Full-screen Cinema Controls (hidden by default; shown on screen tap)
+  const [showVideoControls, setShowVideoControls] = useState(false);
+  const [isVideoPlaying, setIsVideoPlaying] = useState(true);
+  const [isVideoMutedFallback, setIsVideoMutedFallback] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  // Ephemeral Setting Slider HUD (auto-fades after 3.5 seconds)
+  const [ephemeralHUD, setEphemeralHUD] = useState<EphemeralHUDKind>(null);
+  const hudTimerRef = useRef<number | null>(null);
+
+  const triggerEphemeralHUD = useCallback((kind: EphemeralHUDKind) => {
+    setEphemeralHUD(kind);
+    if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+    if (kind) {
+      hudTimerRef.current = window.setTimeout(() => {
+        setEphemeralHUD(null);
+      }, 3500);
+    }
+  }, []);
+
+  const spawnOrUpdateTask = useCallback(
+    (action: ServiceExecutionDirective) => {
+      const connector = connectors.find((c) => c.id === action.connectorId);
+      const id = `task-${action.connectorId}-${Date.now()}`;
+      const newTask: BackgroundTask = {
+        id,
+        connectorId: action.connectorId,
+        serviceName: connector?.name || action.connectorId,
+        categoryVerb: action.categoryVerb || 'Do',
+        title: action.title,
+        statusText: action.notificationText,
+        surfaceType: action.surfaceType,
+        payload: {
+          destination: action.destination || DEFAULT_HOME_ADDRESS,
+          recipientName: action.recipientName || '',
+          messageBody: action.messageBody || '',
+          mediaTitle: action.mediaTitle || DEFAULT_MEDIA_CATALOG[0].title,
+          mediaStreamUrl: action.mediaStreamUrl || DEFAULT_MEDIA_CATALOG[0].streamUrl,
+        },
+        startedAt: Date.now(),
+      };
+
+      setBackgroundTasks((prev) => [newTask, ...prev.filter((t) => t.connectorId !== action.connectorId)]);
+
+      if (action.openInForeground) {
+        setForegroundTaskId(id);
+        setShowVideoControls(false);
+        setIsVideoMutedFallback(false);
+        setOverlay('foreground_task');
+      } else {
+        setOverlay('none');
+      }
+    },
+    [connectors]
+  );
+
+  const executePromptRef = useRef<(utterance: string) => Promise<void>>(async () => {});
+
+  const handleVoiceFinalUtterance = useCallback((finalUtterance: string) => {
+    void executePromptRef.current(finalUtterance);
+  }, []);
+
+  const handleMicUnavailableFallback = useCallback(() => {
+    setShowOnScreenKeyboard(true);
+    window.setTimeout(() => inputRef.current?.focus(), 40);
+  }, []);
+
+  const {
+    isCapturingCommand,
+    isUsingRecorderFallback,
+    isTranscribingAudio,
+    liveTranscript,
+    setLiveTranscript,
+    startManualCapture,
+    finishRecorderCaptureNow,
+    pauseForManualEdit,
+    cancelCapture,
+    speakBrief,
+  } = useVoiceEngine({
+    volume,
+    onFinalUtterance: handleVoiceFinalUtterance,
+    onMicUnavailableFallback: handleMicUnavailableFallback,
+  });
+
+  const abortInFlightRequest = useCallback(() => {
+    requestSeqRef.current += 1;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsProcessing(false);
+    setResolvingUtterance('');
+  }, []);
+
+  const findMatchingBackgroundTask = useCallback(
+    (rawQuery: string): BackgroundTask | undefined => {
+      const q = rawQuery.toLowerCase().trim();
+      if (!q) return backgroundTasks[0];
+      const wantsRide = /\b(ride|uber|veloride|car|driver)\b/.test(q);
+      const wantsMap = /\b(map|waze|route|nav|navigation)\b/.test(q);
+      const wantsVideo = /\b(movie|video|film|stream|smurf|cinema)\b/.test(q);
+
+      if (wantsRide) {
+        return backgroundTasks.find((t) => t.surfaceType === 'ride');
+      }
+      if (wantsMap) {
+        return backgroundTasks.find((t) => t.surfaceType === 'map');
+      }
+      if (wantsVideo) {
+        return backgroundTasks.find((t) => t.surfaceType === 'video');
+      }
+
+      const tokens = q.split(/\s+/).filter((tok) => tok.length > 2);
+      return (
+        backgroundTasks.find((t) => {
+          const hay = `${t.connectorId} ${t.serviceName} ${t.surfaceType} ${t.title}`.toLowerCase();
+          return hay.includes(q) || tokens.some((tok) => hay.includes(tok));
+        }) || backgroundTasks[0]
+      );
+    },
+    [backgroundTasks]
+  );
+
+  const handleApplyResult = useCallback(
+    (res: OSInterpretationResult, originalUtterance: string) => {
+      if (res.interactionId) setPreviousInteractionId(res.interactionId);
+      if (res.spokenReply) {
+        setBriefStatusReply(res.spokenReply);
+        void speakBrief(res.spokenReply);
+        window.setTimeout(() => setBriefStatusReply(''), 3800);
+      } else {
+        setBriefStatusReply('');
+      }
+
+      if (res.intentType === 'ephemeral_setting' && res.settingChange) {
+        const { setting, numericValue, stringValue } = res.settingChange;
+        if (setting === 'volume' && typeof numericValue === 'number') {
+          setVolume(Math.min(100, Math.max(0, Math.round(numericValue))));
+          triggerEphemeralHUD('volume');
+        } else if (setting === 'brightness' && typeof numericValue === 'number') {
+          setBrightness(Math.min(100, Math.max(20, Math.round(numericValue))));
+          triggerEphemeralHUD('brightness');
+        } else if (setting === 'background_color' && stringValue) {
+          setWallpaperDataUrl(null);
+          setBackgroundColor(stringValue);
+          triggerEphemeralHUD('background_color');
+        } else if (setting === 'wallpaper_prompt') {
+          if (res.generatedWallpaperDataUrl) {
+            setWallpaperDataUrl(res.generatedWallpaperDataUrl);
+          } else {
+            setBackgroundColor('#0d2238');
+          }
+          triggerEphemeralHUD('background_color');
+        } else if (setting === 'dnd') {
+          setDnd((prev) => !prev);
+        }
+        setOverlay('none');
+        return;
+      }
+
+      if (res.intentType === 'ambiguous_options' && res.ambiguityOptions?.length) {
+        setAmbiguityOptions(res.ambiguityOptions);
+        setOverlay('ambiguity');
+        return;
+      }
+
+      if (res.intentType === 'direct_service_execution' && res.serviceAction) {
+        const targetConn = connectors.find((c) => c.id === res.serviceAction?.connectorId);
+        if (targetConn && !targetConn.connected) {
+          setPendingAuthConnector(targetConn);
+          setPendingUtteranceAfterAuth(originalUtterance);
+          setOverlay('auth_modal');
+          return;
+        }
+        spawnOrUpdateTask(res.serviceAction);
+        return;
+      }
+
+      if (res.intentType === 'foreground_surface') {
+        const match = findMatchingBackgroundTask(res.targetForegroundQuery || originalUtterance);
+        if (match) {
+          setForegroundTaskId(match.id);
+          setOverlay('foreground_task');
+        } else {
+          setBriefStatusReply('No matching service running in background');
+          window.setTimeout(() => setBriefStatusReply(''), 3200);
+          setOverlay('none');
+        }
+        return;
+      }
+
+      if (res.intentType === 'category_customization' && res.categoryMutation) {
+        const { operation, verb, newVerb } = res.categoryMutation;
+        if (operation === 'add' && verb) {
+          setCategories((prev) => {
+            if (prev.some((c) => c.verb.toLowerCase() === verb.toLowerCase())) return prev;
+            return [
+              ...prev,
+              {
+                id: verb.toLowerCase().replace(/\s+/g, '-'),
+                verb,
+                samplePrompts: [`Start ${verb.toLowerCase()} session`],
+                isCustom: true,
+              },
+            ];
+          });
+          setOverlay('categories');
+        } else if (operation === 'remove' && verb) {
+          setCategories((prev) => prev.filter((c) => c.verb.toLowerCase() !== verb.toLowerCase()));
+          setOverlay('categories');
+        } else if (operation === 'rename' && verb && newVerb) {
+          setCategories((prev) =>
+            prev.map((c) => (c.verb.toLowerCase() === verb.toLowerCase() ? { ...c, verb: newVerb } : c))
+          );
+          setOverlay('categories');
+        }
+        return;
+      }
+
+      if (res.intentType === 'connector_auth' && res.targetAuthConnectorId) {
+        const conn = connectors.find((c) => c.id === res.targetAuthConnectorId);
+        if (conn) {
+          setPendingAuthConnector(conn);
+          setPendingUtteranceAfterAuth(originalUtterance);
+          setOverlay('auth_modal');
+          return;
+        }
+      }
+
+      setOverlay('none');
+    },
+    [connectors, findMatchingBackgroundTask, speakBrief, spawnOrUpdateTask, triggerEphemeralHUD]
+  );
+
+  const executePrompt = useCallback(
+    async (utterance: string) => {
+      const trimmed = utterance.trim();
+      if (!trimmed) return;
+
+      cancelCapture();
+      abortInFlightRequest();
+      const mySeq = ++requestSeqRef.current;
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      const clientTimeoutId = window.setTimeout(() => controller.abort(), 12000);
+
+      setResolvingUtterance(trimmed);
+      setTextDraft(trimmed);
+      setIsProcessing(true);
+      setShowOnScreenKeyboard(false);
+      setOverlay('live_chat');
+
+      try {
+        const response = await fetch('/api/os/interpret', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            utterance: trimmed,
+            previousInteractionId,
+            osContext: {
+              volume,
+              brightness,
+              backgroundColor,
+              dnd,
+              homeAddress: DEFAULT_HOME_ADDRESS,
+              categories,
+              connectors,
+              contacts: DEFAULT_CONTACTS,
+              activeTasks: backgroundTasks.map(({ id, connectorId, serviceName, title, surfaceType }) => ({
+                id,
+                connectorId,
+                serviceName,
+                title,
+                surfaceType,
+              })),
+              mediaCatalog: DEFAULT_MEDIA_CATALOG,
+            },
+          }),
+        });
+
+        if (mySeq !== requestSeqRef.current) return;
+
+        if (!response.ok) {
+          const errData = (await response.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errData.error || `HTTP ${response.status}`);
+        }
+        const data = (await response.json()) as OSInterpretationResult;
+        if (mySeq !== requestSeqRef.current) return;
+        handleApplyResult(data, trimmed);
+      } catch (err: unknown) {
+        if (mySeq !== requestSeqRef.current) return;
+        if ((err as { name?: string })?.name === 'AbortError') {
+          setBriefStatusReply('Request cancelled or timed out');
+          window.setTimeout(() => setBriefStatusReply(''), 3000);
+        } else {
+          const msg = err instanceof Error ? err.message : 'Connection error';
+          setBriefStatusReply(msg);
+          window.setTimeout(() => setBriefStatusReply(''), 3500);
+        }
+        setOverlay('none');
+      } finally {
+        window.clearTimeout(clientTimeoutId);
+        if (mySeq === requestSeqRef.current) {
+          abortControllerRef.current = null;
+          setIsProcessing(false);
+          setResolvingUtterance('');
+          setTextDraft('');
+          setLiveTranscript('');
+        }
+      }
+    },
+    [
+      abortInFlightRequest,
+      backgroundColor,
+      backgroundTasks,
+      brightness,
+      cancelCapture,
+      categories,
+      connectors,
+      dnd,
+      handleApplyResult,
+      previousInteractionId,
+      setLiveTranscript,
+      volume,
+    ]
+  );
+
+  executePromptRef.current = executePrompt;
+
+  // Tap on Live Transcript -> Flags error, stops mic immediately, opens borderless On-Screen Keyboard
+  const handleTapTranscriptToEdit = () => {
+    if (isProcessing || isTranscribingAudio) return;
+    pauseForManualEdit();
+    setTextDraft(liveTranscript || textDraft);
+    setShowOnScreenKeyboard(true);
+    window.setTimeout(() => inputRef.current?.focus(), 40);
+  };
+
+  const activeForegroundTask = useMemo(
+    () => backgroundTasks.find((t) => t.id === foregroundTaskId) || null,
+    [backgroundTasks, foregroundTaskId]
+  );
+
+  // Programmatic full-screen video playback with muted fallback when browser autoplay gesture expired
+  useEffect(() => {
+    if (overlay === 'foreground_task' && activeForegroundTask?.surfaceType === 'video' && videoRef.current) {
+      const vid = videoRef.current;
+      vid.volume = Math.min(1, Math.max(0, volume / 100));
+      vid.muted = false;
+      const playPromise = vid.play();
+      if (playPromise !== undefined) {
+        playPromise
+          .then(() => {
+            setIsVideoPlaying(true);
+            setIsVideoMutedFallback(false);
+          })
+          .catch(() => {
+            vid.muted = true;
+            setIsVideoMutedFallback(true);
+            vid
+              .play()
+              .then(() => setIsVideoPlaying(true))
+              .catch(() => setIsVideoPlaying(false));
+          });
+      }
+    }
+  }, [activeForegroundTask, overlay, volume]);
+
+  const mapsApiKey = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ?.VITE_GOOGLE_MAPS_API_KEY;
+
+  const listeningStatusLabel = isProcessing
+    ? 'Resolving...'
+    : isTranscribingAudio
+      ? 'Transcribing voice...'
+      : showOnScreenKeyboard
+        ? 'Edit intent'
+        : isUsingRecorderFallback
+          ? 'Recording voice...'
+          : isCapturingCommand
+            ? 'Listening...'
+            : 'Tap Listen or type';
+
+  return (
+    <div
+      style={{
+        backgroundColor,
+        backgroundImage: wallpaperDataUrl ? `url(${wallpaperDataUrl})` : 'none',
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+        filter: `brightness(${brightness}%)`,
+      }}
+      className="min-h-screen w-full flex items-center justify-center transition-colors duration-700 select-none overflow-hidden"
+    >
+      {/* Borderless OS Canvas Container */}
+      <div className="relative flex flex-col justify-between w-full h-screen max-w-[440px] px-6 py-8 overflow-hidden">
+        {/* Ephemeral Auto-Fading Settings HUD (Completely borderless, fades after 3.5s) */}
+        {ephemeralHUD && (
+          <div
+            onPointerDown={() => triggerEphemeralHUD(ephemeralHUD)}
+            className="absolute top-8 left-6 right-6 z-50 rounded-2xl bg-black/55 backdrop-blur-2xl px-5 py-4 animate-fade-up"
+          >
+            {ephemeralHUD === 'volume' && (
+              <div className="flex items-center gap-3.5">
+                <Volume2 className="w-4 h-4 text-white/75 shrink-0" />
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={volume}
+                  onChange={(e) => {
+                    setVolume(Number(e.target.value));
+                    triggerEphemeralHUD('volume');
+                  }}
+                  className="w-full cursor-pointer"
+                />
+                <span className="text-xs font-light tabular-nums w-9 text-right text-white/85">{volume}%</span>
+              </div>
+            )}
+
+            {ephemeralHUD === 'brightness' && (
+              <div className="flex items-center gap-3.5">
+                <Sun className="w-4 h-4 text-white/75 shrink-0" />
+                <input
+                  type="range"
+                  min={20}
+                  max={100}
+                  value={brightness}
+                  onChange={(e) => {
+                    setBrightness(Number(e.target.value));
+                    triggerEphemeralHUD('brightness');
+                  }}
+                  className="w-full cursor-pointer"
+                />
+                <span className="text-xs font-light tabular-nums w-9 text-right text-white/85">{brightness}%</span>
+              </div>
+            )}
+
+            {ephemeralHUD === 'background_color' && (
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-light text-white/60">Canvas</span>
+                <div className="flex items-center gap-3">
+                  {AMBIENT_SWATCHES.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => {
+                        setWallpaperDataUrl(null);
+                        setBackgroundColor(hex);
+                        triggerEphemeralHUD('background_color');
+                      }}
+                      style={{ backgroundColor: hex }}
+                      className={`w-6 h-6 rounded-full transition-transform ${
+                        backgroundColor === hex ? 'scale-125' : 'opacity-75 hover:opacity-100'
+                      }`}
+                      aria-label={`Select canvas ${hex}`}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* HOME SCREEN: Hidden cleanly when any overlay is active so clock numerals never bleed through */}
+        <div
+          className={`flex-1 flex flex-col justify-between transition-opacity duration-200 ${
+            overlay === 'none' ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="h-4" />
+
+          {/* Clock + Date + Borderless Background Service Notifications */}
+          <div className="flex flex-col items-center justify-center text-center my-auto">
+            <LiveClock />
+
+            {briefStatusReply && (
+              <div className="mt-6 px-4 py-2 rounded-full bg-white/[0.06] text-xs font-light text-white/85 animate-fade-up">
+                {briefStatusReply}
+              </div>
+            )}
+
+            {!dnd && backgroundTasks.length > 0 && (
+              <div className="mt-10 w-full space-y-2 max-h-48 overflow-y-auto no-scrollbar">
+                {backgroundTasks.map((task) => (
+                  <div
+                    key={task.id}
+                    className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] text-left transition animate-fade-up"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForegroundTaskId(task.id);
+                        setOverlay('foreground_task');
+                      }}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                    >
+                      <span className="w-7 h-7 rounded-full bg-white/[0.06] flex items-center justify-center shrink-0 text-white/70">
+                        {task.surfaceType === 'map' && <Navigation className="w-3.5 h-3.5" />}
+                        {task.surfaceType === 'ride' && <Car className="w-3.5 h-3.5" />}
+                        {task.surfaceType === 'message' && <MessageSquare className="w-3.5 h-3.5" />}
+                        {task.surfaceType === 'video' && <Play className="w-3.5 h-3.5" />}
+                      </span>
+                      <span className="min-w-0 block">
+                        <span className="block text-[10px] text-white/40 uppercase tracking-widest">
+                          {task.serviceName}
+                        </span>
+                        <span className="block text-sm font-light text-white/85 truncate">{task.statusText}</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBackgroundTasks((prev) => prev.filter((t) => t.id !== task.id))}
+                      className="p-1.5 text-white/30 hover:text-white/75 transition"
+                      aria-label="Dismiss notification"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* UNIQUE HOME BUTTON: The Armonía OS Logo Mark -> Directly opens the Listening Interface */}
+          <div className="pb-4 pt-4 flex flex-col items-center justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                setShowOnScreenKeyboard(false);
+                setTextDraft('');
+                setOverlay('live_chat');
+                startManualCapture();
+              }}
+              aria-label="Activate Armonía"
+              className="p-3 text-white/85 hover:text-white active:scale-95 transition duration-300"
+            >
+              <ArmoniaLogoMark className="w-16 h-16" />
+            </button>
+          </div>
+        </div>
+
+        {/* OVERLAY 1: LISTENING INTERFACE & TAP-TO-EDIT BORDERLESS KEYBOARD */}
+        {overlay === 'live_chat' && (
+          <div
+            style={{ backgroundColor }}
+            className="absolute inset-0 z-30 flex flex-col justify-between px-6 py-8 animate-fade-up"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-light tracking-wider text-white/45">
+                {listeningStatusLabel}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  abortInFlightRequest();
+                  cancelCapture();
+                  setShowOnScreenKeyboard(false);
+                  setOverlay('none');
+                }}
+                className="p-2 text-white/45 hover:text-white/90 transition"
+                aria-label="Close listening view"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Center Content */}
+            <div className="my-auto px-1">
+              {isProcessing || isTranscribingAudio ? (
+                <div className="flex flex-col items-center text-center space-y-6 animate-fade-up">
+                  <div className="text-white/75 animate-pulse">
+                    <ArmoniaLogoMark className="w-12 h-12" />
+                  </div>
+                  <p className="text-2xl font-extralight text-white/90 max-w-xs leading-relaxed">
+                    {isTranscribingAudio ? 'Transcribing audio...' : resolvingUtterance}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      abortInFlightRequest();
+                      cancelCapture();
+                      setOverlay('none');
+                    }}
+                    className="px-4 py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/80 transition"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : !showOnScreenKeyboard ? (
+                <div
+                  onClick={handleTapTranscriptToEdit}
+                  className="cursor-text py-6 px-2 rounded-2xl transition"
+                >
+                  <p className="text-2xl sm:text-3xl font-extralight leading-relaxed text-white/90 min-h-[84px]">
+                    {liveTranscript ||
+                      textDraft ||
+                      (isUsingRecorderFallback
+                        ? 'Speak now, then tap Done below...'
+                        : isCapturingCommand
+                          ? 'Speak now...'
+                          : 'Tap Listen below to speak, or tap here to type...')}
+                  </p>
+                  <p className="mt-4 text-xs font-light text-white/35">
+                    Tap transcription to correct with keyboard
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4 animate-fade-up">
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    value={textDraft}
+                    onChange={(e) => setTextDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void executePrompt(textDraft);
+                    }}
+                    placeholder="Type intent..."
+                    autoFocus
+                    className="w-full px-4 py-3.5 rounded-2xl bg-white/[0.05] text-lg font-light text-white placeholder:text-white/30 outline-none"
+                  />
+                  <div className="flex flex-wrap gap-x-4 gap-y-2 px-1">
+                    {[
+                      'Volume to 50%',
+                      'I want to go home',
+                      "Tell my girlfriend I'm coming in 30 minutes",
+                      'I want to watch The Smurfs movie',
+                    ].map((suggestion) => (
+                      <button
+                        key={suggestion}
+                        type="button"
+                        onClick={() => {
+                          setTextDraft(suggestion);
+                          inputRef.current?.focus();
+                        }}
+                        className="text-xs font-light text-white/35 hover:text-white/80 transition text-left"
+                      >
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Section: Borderless On-Screen Keyboard OR Quiet Monochromatic Navigation */}
+            {!isProcessing &&
+              !isTranscribingAudio &&
+              (showOnScreenKeyboard ? (
+                <div className="space-y-1.5 pt-2 select-none animate-fade-up">
+                  {showNumbersRow && (
+                    <div className="flex justify-center gap-1 pb-0.5">
+                      {KEYBOARD_NUMBERS.map((numChar) => (
+                        <button
+                          key={numChar}
+                          type="button"
+                          onClick={() => {
+                            setTextDraft((prev) => prev + numChar);
+                            inputRef.current?.focus();
+                          }}
+                          className="h-10 flex-1 max-w-[36px] rounded-xl bg-white/[0.05] hover:bg-white/[0.12] active:scale-95 text-sm font-light text-white/90 transition"
+                        >
+                          {numChar}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {KEYBOARD_ROWS.map((row, idx) => (
+                    <div key={idx} className="flex justify-center gap-1">
+                      {row.map((keyChar) => (
+                        <button
+                          key={keyChar}
+                          type="button"
+                          onClick={() => {
+                            setTextDraft((prev) => prev + keyChar);
+                            inputRef.current?.focus();
+                          }}
+                          className="h-10 flex-1 max-w-[36px] rounded-xl bg-white/[0.05] hover:bg-white/[0.12] active:scale-95 text-sm font-light text-white/90 transition"
+                        >
+                          {keyChar}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                  <div className="flex justify-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowNumbersRow((s) => !s)}
+                      className={`h-10 px-3 rounded-xl text-xs font-light transition ${
+                        showNumbersRow
+                          ? 'bg-white/20 text-white'
+                          : 'bg-white/[0.05] hover:bg-white/[0.12] text-white/70'
+                      }`}
+                    >
+                      123
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTextDraft((prev) => prev + ' ');
+                        inputRef.current?.focus();
+                      }}
+                      className="h-10 flex-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] text-xs font-light text-white/70 transition"
+                    >
+                      space
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTextDraft((prev) => prev.slice(0, -1));
+                        inputRef.current?.focus();
+                      }}
+                      className="h-10 px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] text-white/75 flex items-center transition"
+                      aria-label="Backspace"
+                    >
+                      <Delete className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void executePrompt(textDraft)}
+                      disabled={!textDraft.trim()}
+                      className="h-10 px-4 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-30 text-white text-xs font-medium flex items-center gap-1.5 transition"
+                    >
+                      <span>Run</span>
+                      <CornerDownLeft className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="pt-2 flex items-center justify-between px-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowOnScreenKeyboard(false);
+                        startManualCapture();
+                      }}
+                      className="py-1.5 text-xs font-light tracking-widest uppercase text-white/35 hover:text-white/75 transition"
+                    >
+                      Listen
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cancelCapture();
+                        setShowOnScreenKeyboard(false);
+                        setOverlay('categories');
+                      }}
+                      className="py-1.5 text-xs font-light tracking-widest uppercase text-white/35 hover:text-white/75 transition"
+                    >
+                      Categories
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between pt-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cancelCapture();
+                      setOverlay('categories');
+                    }}
+                    className="py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
+                  >
+                    Categories
+                  </button>
+
+                  {isUsingRecorderFallback ? (
+                    <button
+                      type="button"
+                      onClick={finishRecorderCaptureNow}
+                      className="py-2 px-5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-light tracking-widest uppercase text-white transition"
+                    >
+                      Done speaking
+                    </button>
+                  ) : liveTranscript || textDraft ? (
+                    <button
+                      type="button"
+                      onClick={() => void executePrompt(liveTranscript || textDraft)}
+                      className="py-2 px-4 rounded-full bg-white/10 hover:bg-white/20 text-xs font-light tracking-widest uppercase text-white transition"
+                    >
+                      Run
+                    </button>
+                  ) : !isCapturingCommand ? (
+                    <button
+                      type="button"
+                      onClick={startManualCapture}
+                      className="py-2 px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-xs font-light tracking-widest uppercase text-white/80 transition"
+                    >
+                      Listen
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleTapTranscriptToEdit}
+                      className="py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
+                    >
+                      Keyboard
+                    </button>
+                  )}
+                </div>
+              ))}
+          </div>
+        )}
+
+        {/* OVERLAY 2: CATEGORIES — Pure monochromatic titles + dimmed possible actions, zero borders, zero colors */}
+        {overlay === 'categories' && (
+          <div
+            style={{ backgroundColor }}
+            className="absolute inset-0 z-30 flex flex-col justify-between px-7 py-8 animate-fade-up"
+          >
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowOnScreenKeyboard(false);
+                  setOverlay('live_chat');
+                  startManualCapture();
+                }}
+                className="text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
+              >
+                Listen
+              </button>
+              <button
+                type="button"
+                onClick={() => setOverlay('none')}
+                className="p-2 text-white/45 hover:text-white/90 transition"
+                aria-label="Close categories"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="my-auto py-6 space-y-7 overflow-y-auto no-scrollbar">
+              {categories.map((cat) => (
+                <div key={cat.id} className="space-y-1.5">
+                  <div className="text-xl font-light tracking-wide text-white/90">{cat.verb}</div>
+                  <div className="flex flex-col items-start space-y-1">
+                    {cat.samplePrompts.map((sample) => (
+                      <button
+                        key={sample}
+                        type="button"
+                        onClick={() => void executePrompt(sample)}
+                        className="text-sm font-light text-white/38 hover:text-white/85 text-left transition"
+                      >
+                        {sample}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="pt-2 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setOverlay('live_chat');
+                  pauseForManualEdit();
+                  setShowOnScreenKeyboard(true);
+                }}
+                className="py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
+              >
+                Type intent
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* OVERLAY 3: DISAMBIGUATION SHEET (Borderless monochromatic choices) */}
+        {overlay === 'ambiguity' && (
+          <div
+            style={{ backgroundColor }}
+            className="absolute inset-0 z-30 flex flex-col justify-between px-7 py-8 animate-fade-up"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-light tracking-wider text-white/45">
+                {briefStatusReply || 'Choose service'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setOverlay('none')}
+                className="p-2 text-white/45 hover:text-white/90 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="my-auto space-y-6">
+              {ambiguityOptions.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() =>
+                    spawnOrUpdateTask({
+                      connectorId: opt.connectorId,
+                      categoryVerb: opt.categoryVerb,
+                      surfaceType: opt.surfaceType,
+                      openInForeground: opt.openInForeground,
+                      title: opt.label,
+                      notificationText: `${opt.label} • Active in background`,
+                      destination: opt.destination || DEFAULT_HOME_ADDRESS,
+                      mediaTitle: opt.mediaTitle,
+                      mediaStreamUrl: opt.mediaStreamUrl,
+                    })
+                  }
+                  className="w-full py-3 px-4 rounded-2xl bg-white/[0.04] hover:bg-white/[0.09] text-left transition block"
+                >
+                  <div className="text-lg font-light text-white/95">{opt.label}</div>
+                  <div className="text-xs font-light text-white/45 mt-1">{opt.description}</div>
+                </button>
+              ))}
+            </div>
+
+            <p className="text-xs font-light text-center text-white/35">
+              Runs silently in background once chosen
+            </p>
+          </div>
+        )}
+
+        {/* OVERLAY 4: FOREGROUND SERVICE VIEW (Full-Screen Cinema OR Summoned Ride / Map) */}
+        {overlay === 'foreground_task' && activeForegroundTask && (
+          <div className="fixed inset-0 z-50 bg-[#0b0e18] flex flex-col justify-between animate-fade-up">
+            {activeForegroundTask.surfaceType === 'video' ? (
+              <div
+                onClick={() => setShowVideoControls((s) => !s)}
+                className="relative w-full h-full flex items-center justify-center bg-black cursor-pointer"
+              >
+                <video
+                  ref={videoRef}
+                  src={String(activeForegroundTask.payload.mediaStreamUrl || DEFAULT_MEDIA_CATALOG[0].streamUrl)}
+                  playsInline
+                  preload="auto"
+                  onLoadedMetadata={(e) => {
+                    if (e.currentTarget.currentTime < 1.8) {
+                      e.currentTarget.currentTime = 2.0;
+                    }
+                  }}
+                  onPlay={() => setIsVideoPlaying(true)}
+                  onPause={() => setIsVideoPlaying(false)}
+                  className="w-full h-full object-contain"
+                />
+
+                {isVideoMutedFallback && !showVideoControls && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (videoRef.current) {
+                        videoRef.current.muted = false;
+                        videoRef.current.volume = Math.min(1, Math.max(0, volume / 100));
+                        void videoRef.current.play();
+                      }
+                      setIsVideoMutedFallback(false);
+                    }}
+                    className="absolute bottom-8 px-4 py-2 rounded-full bg-black/65 backdrop-blur-md text-xs font-light text-white/90 flex items-center gap-2"
+                  >
+                    <VolumeX className="w-3.5 h-3.5" />
+                    <span>Tap to unmute</span>
+                  </button>
+                )}
+
+                {showVideoControls && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/75 flex flex-col justify-between p-7 animate-fade-up"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-[11px] uppercase tracking-widest text-white/45">
+                          {activeForegroundTask.serviceName}
+                        </div>
+                        <div className="text-base font-light text-white/95">
+                          {String(activeForegroundTask.payload.mediaTitle)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setOverlay('none')}
+                        className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 text-xs font-light text-white"
+                      >
+                        Background
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!videoRef.current) return;
+                          if (videoRef.current.paused) {
+                            videoRef.current.muted = false;
+                            setIsVideoMutedFallback(false);
+                            void videoRef.current.play();
+                          } else {
+                            videoRef.current.pause();
+                          }
+                        }}
+                        className="w-16 h-16 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md flex items-center justify-center text-white transition"
+                      >
+                        {isVideoPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6" />}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-4 max-w-md mx-auto w-full">
+                      <Volume2 className="w-4 h-4 text-white/65" />
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={volume}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setVolume(v);
+                          if (videoRef.current) {
+                            videoRef.current.muted = false;
+                            setIsVideoMutedFallback(false);
+                            videoRef.current.volume = v / 100;
+                          }
+                        }}
+                        className="flex-1"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBackgroundTasks((prev) => prev.filter((t) => t.id !== activeForegroundTask.id));
+                          setOverlay('none');
+                        }}
+                        className="text-xs font-light text-white/65 hover:text-white px-3 py-1.5"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex-1 max-w-[440px] w-full mx-auto px-6 py-8 flex flex-col justify-between">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-[11px] uppercase tracking-widest text-white/40">
+                      {activeForegroundTask.serviceName}
+                    </div>
+                    <h3 className="text-lg font-light text-white/95">{activeForegroundTask.title}</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOverlay('none')}
+                    className="px-3.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-xs font-light text-white/80"
+                  >
+                    Background
+                  </button>
+                </div>
+
+                {activeForegroundTask.surfaceType === 'map' ? (
+                  <div className="my-5 flex-1 rounded-3xl overflow-hidden bg-white/[0.04] flex flex-col">
+                    {mapsApiKey ? (
+                      <iframe
+                        title="Google Maps Navigation"
+                        className="w-full flex-1 border-0"
+                        loading="lazy"
+                        src={`https://www.google.com/maps/embed/v1/place?key=${encodeURIComponent(
+                          mapsApiKey
+                        )}&q=${encodeURIComponent(String(activeForegroundTask.payload.destination))}`}
+                      />
+                    ) : (
+                      <iframe
+                        title="Google Maps Route Preview"
+                        className="w-full flex-1 border-0"
+                        loading="lazy"
+                        src={`https://maps.google.com/maps?q=${encodeURIComponent(
+                          String(activeForegroundTask.payload.destination)
+                        )}&t=&z=14&ie=UTF8&iwloc=&output=embed`}
+                      />
+                    )}
+                    <div className="p-4 text-xs font-light text-white/75 flex items-center justify-between">
+                      <span>{String(activeForegroundTask.payload.destination)}</span>
+                      <span className="text-white/95">12 min</span>
+                    </div>
+                  </div>
+                ) : activeForegroundTask.surfaceType === 'ride' ? (
+                  <div className="my-auto p-6 rounded-3xl bg-white/[0.04] space-y-5">
+                    <div className="flex items-center justify-between text-xs font-light text-white/60">
+                      <span>Driver Mateo • Electric Sedan</span>
+                      <span className="text-white/90">4 min away</span>
+                    </div>
+                    <div className="text-2xl font-extralight text-white/95">
+                      Heading to {String(activeForegroundTask.payload.destination)}
+                    </div>
+                    <div className="w-full bg-white/10 h-1 rounded-full overflow-hidden">
+                      <div className="bg-white/80 h-full w-2/3 animate-pulse" />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="my-auto p-6 rounded-3xl bg-white/[0.04]">
+                    <div className="text-sm font-light text-white/75">{activeForegroundTask.statusText}</div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBackgroundTasks((prev) => prev.filter((t) => t.id !== activeForegroundTask.id));
+                    setOverlay('none');
+                  }}
+                  className="w-full py-3 rounded-2xl bg-white/[0.05] hover:bg-white/[0.1] text-xs font-light uppercase tracking-widest text-white/60 hover:text-white transition"
+                >
+                  End Service
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* OVERLAY 5: BORDERLESS ONE-TIME CONNECTOR AUTHORIZATION */}
+        {overlay === 'auth_modal' && pendingAuthConnector && (
+          <div
+            style={{ backgroundColor }}
+            className="absolute inset-0 z-40 flex flex-col justify-between px-7 py-8 animate-fade-up"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-light tracking-widest uppercase text-white/40">
+                One-time authorization
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingAuthConnector(null);
+                  setPendingUtteranceAfterAuth('');
+                  setOverlay('none');
+                }}
+                className="p-2 text-white/45 hover:text-white/90"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="my-auto space-y-6 text-center px-2">
+              <h3 className="text-2xl font-extralight text-white/95">
+                Connect {pendingAuthConnector.name}
+              </h3>
+              <p className="text-sm font-light text-white/50 leading-relaxed">
+                Armonía links each service once and executes future requests silently in the background.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextAction = pendingUtteranceAfterAuth;
+                  setConnectors((prev) =>
+                    prev.map((c) => (c.id === pendingAuthConnector.id ? { ...c, connected: true } : c))
+                  );
+                  setBriefStatusReply(`${pendingAuthConnector.name} connected`);
+                  setPendingAuthConnector(null);
+                  setPendingUtteranceAfterAuth('');
+                  if (nextAction) {
+                    void executePrompt(nextAction);
+                  } else {
+                    setOverlay('none');
+                  }
+                }}
+                className="w-full py-3.5 rounded-2xl bg-white/12 hover:bg-white/20 text-white text-sm font-light tracking-wide transition"
+              >
+                Authorize Once
+              </button>
+            </div>
+
+            <div className="h-4" />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

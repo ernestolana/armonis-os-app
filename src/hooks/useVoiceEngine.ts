@@ -1,0 +1,418 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: {
+      isFinal: boolean;
+      [altIndex: number]: { transcript: string };
+    };
+  };
+}
+
+interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort?: () => void;
+}
+
+const WAKE_WORD_REGEX = /^\s*(armon[ií]a|harmonia)[,:\s]*/i;
+
+export function useVoiceEngine(options: {
+  volume: number;
+  onFinalUtterance: (finalText: string) => void;
+  onMicUnavailableFallback: () => void;
+}) {
+  const { volume, onFinalUtterance, onMicUnavailableFallback } = options;
+
+  const [isCapturingCommand, setIsCapturingCommand] = useState(false);
+  const [isUsingRecorderFallback, setIsUsingRecorderFallback] = useState(false);
+  const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
+  const [liveTranscript, setLiveTranscript] = useState('');
+
+  // Store callbacks in refs so parent re-renders NEVER tear down or restart microphone streams
+  const onFinalRef = useRef(onFinalUtterance);
+  const onFallbackRef = useRef(onMicUnavailableFallback);
+  onFinalRef.current = onFinalUtterance;
+  onFallbackRef.current = onMicUnavailableFallback;
+
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const silenceTimerRef = useRef<number | null>(null);
+  const maxRecordTimerRef = useRef<number | null>(null);
+  const editingLockedRef = useRef(false);
+  const latestTranscriptRef = useRef('');
+  const submittedForSessionRef = useRef(false);
+  const lastMicReleaseTimeRef = useRef(0);
+
+  const clearTimers = useCallback(() => {
+    if (silenceTimerRef.current) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (maxRecordTimerRef.current) {
+      window.clearTimeout(maxRecordTimerRef.current);
+      maxRecordTimerRef.current = null;
+    }
+  }, []);
+
+  const releaseMediaStream = useCallback(() => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.stop();
+      } catch {
+        // Ignore stop race
+      }
+    }
+    mediaRecorderRef.current = null;
+
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track stop error
+        }
+      });
+      mediaStreamRef.current = null;
+      lastMicReleaseTimeRef.current = Date.now();
+    }
+    setIsUsingRecorderFallback(false);
+  }, []);
+
+  const releaseSpeechRecognition = useCallback(() => {
+    if (recognitionRef.current) {
+      const rec = recognitionRef.current;
+      recognitionRef.current = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.stop();
+      } catch {
+        // Ignore stop race
+      }
+      lastMicReleaseTimeRef.current = Date.now();
+    }
+  }, []);
+
+  const stopAllCapture = useCallback(() => {
+    clearTimers();
+    releaseSpeechRecognition();
+    releaseMediaStream();
+    setIsCapturingCommand(false);
+  }, [clearTimers, releaseMediaStream, releaseSpeechRecognition]);
+
+  /**
+   * Fallback Audio Recorder -> Server-side Gemini Transcribe 1 (/api/os/transcribe)
+   * Used only when browser Web Speech API is unavailable or blocked by a browser network service error.
+   * Routes zero audio to speakers/headphones so headphone drivers never click or feedback.
+   */
+  const startRecorderFallback = useCallback(async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      stopAllCapture();
+      onFallbackRef.current();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+
+      const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+          ? 'audio/mp4'
+          : '';
+
+      const recorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      setIsUsingRecorderFallback(true);
+      setIsCapturingCommand(true);
+
+      recorder.ondataavailable = (ev: BlobEvent) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const mimeType = recorder.mimeType || 'audio/webm';
+        const chunks = [...audioChunksRef.current];
+        audioChunksRef.current = [];
+        releaseMediaStream();
+        setIsCapturingCommand(false);
+
+        if (editingLockedRef.current || chunks.length === 0) return;
+        const blob = new Blob(chunks, { type: mimeType });
+        if (blob.size < 400) return;
+
+        setIsTranscribingAudio(true);
+        try {
+          const base64Audio = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              const res = String(reader.result || '');
+              const commaIdx = res.indexOf(',');
+              resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+            };
+            reader.onerror = () => reject(new Error('Failed reading recorded audio'));
+            reader.readAsDataURL(blob);
+          });
+
+          const response = await fetch('/api/os/transcribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ audioBase64: base64Audio, mimeType: mimeType.split(';')[0] }),
+          });
+
+          if (!response.ok) throw new Error('Transcription endpoint failed');
+          const data = (await response.json()) as { transcript?: string };
+          const cleaned = (data.transcript || '').replace(WAKE_WORD_REGEX, '').trim();
+          if (cleaned && !editingLockedRef.current) {
+            setLiveTranscript(cleaned);
+            submittedForSessionRef.current = true;
+            onFinalRef.current(cleaned);
+          } else if (!editingLockedRef.current) {
+            onFallbackRef.current();
+          }
+        } catch {
+          if (!editingLockedRef.current) {
+            onFallbackRef.current();
+          }
+        } finally {
+          setIsTranscribingAudio(false);
+        }
+      };
+
+      recorder.start();
+      // Auto-finish recording after 7 seconds if user has not tapped Done yet
+      maxRecordTimerRef.current = window.setTimeout(() => {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+          mediaRecorderRef.current.stop();
+        }
+      }, 7000);
+    } catch {
+      stopAllCapture();
+      onFallbackRef.current();
+    }
+  }, [releaseMediaStream, stopAllCapture]);
+
+  const finishRecorderCaptureNow = useCallback(() => {
+    clearTimers();
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        stopAllCapture();
+      }
+    }
+  }, [clearTimers, stopAllCapture]);
+
+  /**
+   * Starts a single clean voice capture session directly from the user's button tap.
+   * Never runs in the background on the idle home screen and never loops rec.start() on onend,
+   * eliminating headphone Bluetooth HFP/A2DP switching clicks and static.
+   */
+  const startManualCapture = useCallback(() => {
+    stopAllCapture();
+    editingLockedRef.current = false;
+    submittedForSessionRef.current = false;
+    latestTranscriptRef.current = '';
+    setLiveTranscript('');
+
+    const Win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const SpeechRec = Win.SpeechRecognition || Win.webkitSpeechRecognition;
+
+    if (!SpeechRec) {
+      void startRecorderFallback();
+      return;
+    }
+
+    const rec = new SpeechRec();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = 'en-US';
+    recognitionRef.current = rec;
+
+    rec.onresult = (event: SpeechRecognitionEventLike) => {
+      if (editingLockedRef.current || submittedForSessionRef.current) return;
+
+      // Accumulate all segments from index 0 so earlier words are never dropped mid-sentence
+      let fullText = '';
+      let newestIsFinal = false;
+      for (let i = 0; i < event.results.length; i++) {
+        fullText += event.results[i][0].transcript;
+        if (i === event.results.length - 1 && event.results[i].isFinal) {
+          newestIsFinal = true;
+        }
+      }
+
+      const trimmed = fullText.trim();
+      if (!trimmed) return;
+      const cleaned = trimmed.replace(WAKE_WORD_REGEX, '').trim() || trimmed;
+
+      latestTranscriptRef.current = cleaned;
+      setLiveTranscript(cleaned);
+
+      clearTimers();
+      silenceTimerRef.current = window.setTimeout(
+        () => {
+          if (!editingLockedRef.current && !submittedForSessionRef.current && latestTranscriptRef.current.length > 1) {
+            submittedForSessionRef.current = true;
+            const finalCommand = latestTranscriptRef.current;
+            stopAllCapture();
+            onFinalRef.current(finalCommand);
+          }
+        },
+        newestIsFinal ? 1050 : 1900
+      );
+    };
+
+    rec.onerror = (ev: { error: string }) => {
+      if (editingLockedRef.current || submittedForSessionRef.current) return;
+
+      if (ev.error === 'no-speech' || ev.error === 'aborted') {
+        releaseSpeechRecognition();
+        setIsCapturingCommand(false);
+        return;
+      }
+
+      // Browser blocked Web Speech cloud service (e.g. Brave/Chromium/iframe), try MediaRecorder -> Gemini Transcribe 1
+      if (ev.error === 'network' || ev.error === 'service-not-allowed') {
+        releaseSpeechRecognition();
+        void startRecorderFallback();
+        return;
+      }
+
+      // Microphone permission explicitly denied
+      stopAllCapture();
+      editingLockedRef.current = true;
+      onFallbackRef.current();
+    };
+
+    rec.onend = () => {
+      // Do NOT auto-restart rec.start() in a loop (prevents headphone driver pops/clicks)
+      recognitionRef.current = null;
+      lastMicReleaseTimeRef.current = Date.now();
+      setIsCapturingCommand(false);
+
+      if (
+        !editingLockedRef.current &&
+        !submittedForSessionRef.current &&
+        latestTranscriptRef.current.trim().length > 1
+      ) {
+        clearTimers();
+        submittedForSessionRef.current = true;
+        const finalCommand = latestTranscriptRef.current.trim();
+        onFinalRef.current(finalCommand);
+      }
+    };
+
+    try {
+      rec.start();
+      setIsCapturingCommand(true);
+    } catch {
+      releaseSpeechRecognition();
+      void startRecorderFallback();
+    }
+  }, [clearTimers, releaseSpeechRecognition, startRecorderFallback, stopAllCapture]);
+
+  const pauseForManualEdit = useCallback(() => {
+    editingLockedRef.current = true;
+    stopAllCapture();
+  }, [stopAllCapture]);
+
+  const cancelCapture = useCallback(() => {
+    editingLockedRef.current = false;
+    submittedForSessionRef.current = false;
+    latestTranscriptRef.current = '';
+    stopAllCapture();
+    setLiveTranscript('');
+  }, [stopAllCapture]);
+
+  // Cleanup all audio resources on unmount
+  useEffect(() => {
+    return () => {
+      stopAllCapture();
+    };
+  }, [stopAllCapture]);
+
+  const speakBrief = useCallback(
+    async (text: string) => {
+      if (!text || volume <= 0) return;
+
+      // Ensure microphone hardware has fully released before playing output audio
+      // so Bluetooth headphones cleanly switch from HFP back to A2DP without static bursts
+      const elapsedSinceMicRelease = Date.now() - lastMicReleaseTimeRef.current;
+      if (elapsedSinceMicRelease < 240) {
+        await new Promise((resolve) => setTimeout(resolve, 240 - elapsedSinceMicRelease));
+      }
+
+      if ('speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(text);
+          utter.volume = Math.min(1, Math.max(0, volume / 100));
+          utter.rate = 1.02;
+          window.speechSynthesis.speak(utter);
+          return;
+        } catch {
+          // Fall through to server TTS
+        }
+      }
+
+      try {
+        const res = await fetch('/api/os/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
+          if (data.audioBase64) {
+            const audio = new Audio(`data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`);
+            audio.volume = Math.min(1, Math.max(0, volume / 100));
+            await audio.play();
+          }
+        }
+      } catch {
+        // Ignore TTS failure silently
+      }
+    },
+    [volume]
+  );
+
+  return {
+    isCapturingCommand,
+    isUsingRecorderFallback,
+    isTranscribingAudio,
+    liveTranscript,
+    setLiveTranscript,
+    startManualCapture,
+    finishRecorderCaptureNow,
+    pauseForManualEdit,
+    cancelCapture,
+    speakBrief,
+  };
+}
