@@ -12,12 +12,16 @@ Every AI capability in Armonía OS runs **100% on the Gemini API Free Tier** via
 4. **Prompt-Driven Ephemeral Settings**: Device controls have no permanent settings menu. Speaking or typing `"Volume to 50%"`, `"Brightness to 75%"`, or `"Background color to aurora"` applies the change immediately and floats a temporary control HUD that fades out after 3.5 seconds.
 5. **Invisible Background Execution & Affinity Routing**: Connected services run silently in the background by default and surface only through compact notifications unless full-screen playback is inherent to the task (such as watching a film) or the user explicitly summons a surface (`"Show my ride"`, `"Show my map"`). Contact and provider affinities resolve routine choices automatically while cross-modal ambiguity presents concise options.
 
-## 100% Free-Tier Gemini API Architecture
+## 100% Free-Tier Google & Gemini API Architecture
 
 All Gemini calls execute server-side in `server/geminiService.ts` using `@google/genai` (`^3.8.0`), exponential backoff with random jitter on HTTP `429`/`503`, and dedicated `v1` and `v1beta` clients:
 
-- **Zero-Output-Token Pre-Router (`gemini-decision-2` via `v1beta` Decisions API)**: Every incoming command is first evaluated by `decisionsAi.decisions.create` in a single batched call (`route` choice + `needs_helium` yes/no probability). High-confidence settings, foreground summons, and simple verb additions resolve instantaneously without burning LLM generation tokens, while complex or open-ended requests escalate cleanly to `gemini-helium`.
+- **Zero-Output-Token Pre-Router (`gemini-decision-2` via `v1beta` Decisions API)**: Every incoming command is first evaluated by `decisionsAi.decisions.create` in a single batched call (6-route classifier: `ephemeral_setting`, `foreground_summon`, `category_customization`, `maps_discovery`, `web_grounding`, `service_action` + `needs_helium` yes/no probability). High-confidence settings, foreground summons, and verb customizations resolve instantaneously without burning LLM generation tokens.
 - **Stateful Intent Orchestration (`gemini-3.5-flash-lite` + `gemini-helium` via `v1` Interactions API)**: Structured JSON schema outputs with `store: true` and `previous_interaction_id` chaining allow natural multi-turn follow-ups (e.g., `"I want to go home"` followed by `"Actually make it a ride instead"`). `gemini-helium` runs with `thinking_level: "minimal"` for responsive turn latency.
+- **Google Search Grounding (`{ type: "google_search" }`)**: Live web questions and current-event queries under `Learn` return grounded answers with clickable `url_citation` source cards.
+- **Google Maps Grounding (`{ type: "google_maps" }`)**: Nearby place and venue discovery (e.g., `"Find coffee shops nearby"`) forwards optional geolocation coordinates, renders mandatory clickable Google Maps links and review snippets, and lets users open any venue directly on the embedded Google Maps surface.
+- **URL Context & Public YouTube Analysis (`{ type: "url_context" }`)**: Pasting or speaking any public `https://` URL summarizes the live page with citations; public YouTube URLs additionally mount a privacy-enhanced `youtube-nocookie.com` video player alongside the summary.
+- **Semantic Settings Search (`gemini-embedding-2` via `ai.models.embedContent`)**: The 29-setting Settings Catalog includes an explicit `"Smart Match"` button powered by `POST /api/os/semantic-search`, lazily caching catalog embeddings once per server boot and ranking controls by cosine similarity without firing on every keystroke.
 - **Voice Transcription Fallback (`gemini-transcribe-1` via `v1beta` Interactions API)**: When browser Web Speech recognition is unavailable or blocked, the client captures audio via `MediaRecorder` and transcribes it server-side through `/api/os/transcribe`.
 - **Expressive Brief Speech (`gemini-3.8-flash-lite-tts` via `v1beta` Interactions API)**: Spoken OS confirmations synthesize unary WAV audio (`audio/wav`) via `/api/os/tts` with `response_format: { type: "audio" }` and `speech_config`, falling back gracefully to browser SpeechSynthesis if audio playback is blocked.
 - **Procedural Ambient Moods (Zero Paid Models)**: Canvas color and mood requests render rich dark CSS gradients natively on the Free Tier with zero paid image generation required.
@@ -26,7 +30,7 @@ All Gemini calls execute server-side in `server/geminiService.ts` using `@google
 
 - **Frontend**: React 19, TypeScript 5.7, Vite 6, Tailwind CSS 3, and Lucide Icons.
 - **Backend Kernel**: Node.js 22 and Express 4 serving both the compiled Vite SPA and `/api/os/*` endpoints from a single container on port `8080`.
-- **Maps & Sandboxed Connectors**: Google Maps Platform embed integration alongside trademark-safe sandboxed connectors (`RouteFlow Live`, `VeloRide`, `PulseChat`, `DirectSMS`, `CineStream`, `AuraVideo+`, and `FocusNotes Cloud`) pre-loaded with a demo profile and open-licensed Creative Commons cinema streams (`Big Buck Bunny` and `Sintel`, Blender Foundation CC-BY).
+- **Google Maps Platform & Sandboxed Connectors**: Google Maps Platform Embed API (interactive **Place** and **Directions** modes) alongside trademark-safe sandboxed connectors (`RouteFlow Live`, `VeloRide`, `PulseChat`, `DirectSMS`, `CineStream`, `AuraVideo+`, and `FocusNotes Cloud`) pre-loaded with a demo profile and open-licensed Creative Commons cinema streams (`Big Buck Bunny` and `Sintel`, Blender Foundation CC-BY).
 
 ## Project Structure
 

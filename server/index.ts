@@ -8,6 +8,7 @@ import {
   FREE_TIER_MODELS,
   extractHttpStatus,
   interpretOSCommand,
+  semanticSearchSettings,
   synthesizeBriefSpeech,
   transcribeAudioBase64,
 } from './geminiService.js';
@@ -53,7 +54,10 @@ app.get('/api/health', (_req, res) => {
       escalation: FREE_TIER_MODELS.escalation,
       transcribe: FREE_TIER_MODELS.transcribe,
       tts: FREE_TIER_MODELS.tts,
+      embedding: FREE_TIER_MODELS.embedding,
     },
+    groundingTools: ['google_search', 'google_maps', 'url_context'],
+    mapsPlatformEmbed: Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY),
   });
 });
 
@@ -147,6 +151,23 @@ app.post('/api/os/tts', async (req, res) => {
     const status = resolveErrorStatus(err);
     const message = err instanceof Error ? err.message : 'TTS failed';
     console.error('[/api/os/tts] Error:', message);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/os/semantic-search', async (req, res) => {
+  try {
+    const { query } = (req.body || {}) as { query?: unknown };
+    if (typeof query !== 'string' || !query.trim() || query.trim().length > 200) {
+      res.status(400).json({ error: 'Query must be between 1 and 200 characters.' });
+      return;
+    }
+    const matches = await semanticSearchSettings(query.trim());
+    res.json({ matches, model: FREE_TIER_MODELS.embedding });
+  } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
+    const message = err instanceof Error ? err.message : 'Semantic search failed';
+    console.error('[/api/os/semantic-search] Error:', message);
     res.status(status).json({ error: message });
   }
 });

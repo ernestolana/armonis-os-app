@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Battery, BatteryCharging, RotateCcw, Search, X } from 'lucide-react';
+import { Battery, BatteryCharging, RotateCcw, Search, Sparkles, X } from 'lucide-react';
 import {
   OS_SETTINGS_CATALOG,
   SETTING_CATEGORIES,
@@ -10,6 +10,7 @@ import type {
   BatteryTelemetry,
   EphemeralSettingMutation,
   OSSettingsState,
+  SemanticSettingMatch,
 } from '../../shared/types';
 import { formatBatteryDuration } from '../hooks/useOSSettings';
 import { AMBIENT_SWATCHES } from './EphemeralSettingHUD';
@@ -92,8 +93,42 @@ export const SettingsCatalogOverlay: React.FC<SettingsCatalogOverlayProps> = ({
 }) => {
   const [activeCategory, setActiveCategory] = useState<SettingCategoryId | 'all'>('all');
   const [query, setQuery] = useState('');
+  const [semanticMatches, setSemanticMatches] = useState<SemanticSettingMatch[] | null>(null);
+  const [isSearchingSemantic, setIsSearchingSemantic] = useState(false);
+  const [semanticError, setSemanticError] = useState('');
+
+  const runSemanticSearch = async () => {
+    const trimmed = query.trim();
+    if (!trimmed || isSearchingSemantic) return;
+    setIsSearchingSemantic(true);
+    setSemanticError('');
+    try {
+      const response = await fetch('/api/os/semantic-search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: trimmed }),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const data = (await response.json()) as { matches?: SemanticSettingMatch[] };
+      setActiveCategory('all');
+      setSemanticMatches(Array.isArray(data.matches) ? data.matches : []);
+    } catch {
+      setSemanticError('Smart Match is temporarily unavailable.');
+    } finally {
+      setIsSearchingSemantic(false);
+    }
+  };
 
   const filteredEntries = useMemo(() => {
+    if (semanticMatches) {
+      const orderMap = new Map(semanticMatches.map((m, idx) => [m.settingKey, idx]));
+      return OS_SETTINGS_CATALOG.filter((entry) => orderMap.has(entry.key)).sort(
+        (a, b) => (orderMap.get(a.key) ?? 99) - (orderMap.get(b.key) ?? 99)
+      );
+    }
+
     const q = query.trim().toLowerCase();
     return OS_SETTINGS_CATALOG.filter((entry) => {
       if (activeCategory !== 'all' && entry.category !== activeCategory) return false;
@@ -104,9 +139,24 @@ export const SettingsCatalogOverlay: React.FC<SettingsCatalogOverlayProps> = ({
         entry.exampleCommands.some((cmd) => cmd.toLowerCase().includes(q))
       );
     });
-  }, [activeCategory, query]);
+  }, [activeCategory, query, semanticMatches]);
 
   const groupedEntries = useMemo(() => {
+    if (semanticMatches) {
+      return filteredEntries.length > 0
+        ? [
+            {
+              meta: {
+                id: 'system' as SettingCategoryId,
+                title: 'Semantic Match',
+                subtitle: 'Closest controls ranked by meaning via Gemini Embedding 2',
+              },
+              entries: filteredEntries,
+            },
+          ]
+        : [];
+    }
+
     const map = new Map<SettingCategoryId, SettingsCatalogEntry[]>();
     for (const entry of filteredEntries) {
       const list = map.get(entry.category) || [];
@@ -117,7 +167,7 @@ export const SettingsCatalogOverlay: React.FC<SettingsCatalogOverlayProps> = ({
       meta: cat,
       entries: map.get(cat.id) || [],
     }));
-  }, [filteredEntries]);
+  }, [filteredEntries, semanticMatches]);
 
   const batteryEta = battery.charging
     ? formatBatteryDuration(battery.chargingTimeSec)
@@ -148,25 +198,71 @@ export const SettingsCatalogOverlay: React.FC<SettingsCatalogOverlayProps> = ({
         </button>
       </div>
 
-      {/* Search Bar */}
-      <div className="relative mt-4">
-        <Search className="w-3.5 h-3.5 text-white/35 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search settings or commands..."
-          className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-white/[0.05] text-sm font-light text-white placeholder:text-white/30 outline-none focus:ring-1 focus:ring-white/20"
-        />
+      {/* Search Bar with Explicit Gemini Embedding 2 Smart Match */}
+      <div className="relative mt-4 flex items-center gap-2">
+        <div className="relative flex-1">
+          <Search className="w-3.5 h-3.5 text-white/35 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (semanticMatches) setSemanticMatches(null);
+              if (semanticError) setSemanticError('');
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && query.trim()) {
+                void runSemanticSearch();
+              }
+            }}
+            placeholder="Search or describe a setting..."
+            className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-white/[0.05] text-sm font-light text-white placeholder:text-white/30 outline-none focus:ring-1 focus:ring-white/20"
+          />
+        </div>
+        {query.trim() && (
+          <button
+            type="button"
+            onClick={() => void runSemanticSearch()}
+            disabled={isSearchingSemantic}
+            className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/[0.09] hover:bg-white/[0.16] disabled:opacity-50 text-xs font-light text-white/90 shrink-0 transition"
+            title="Find matching settings by meaning using Gemini Embedding 2"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-sky-200/85" />
+            <span>{isSearchingSemantic ? 'Matching...' : 'Smart Match'}</span>
+          </button>
+        )}
       </div>
+
+      {semanticMatches && (
+        <div className="mt-2.5 flex items-center justify-between text-[11px] font-light text-sky-200/80 px-1">
+          <span>Showing top semantic matches for &ldquo;{query.trim()}&rdquo;</span>
+          <button
+            type="button"
+            onClick={() => {
+              setSemanticMatches(null);
+              setQuery('');
+            }}
+            className="text-white/50 hover:text-white underline underline-offset-4 transition"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
+      {semanticError && (
+        <div className="mt-2 text-[11px] font-light text-amber-200/80 px-1">{semanticError}</div>
+      )}
 
       {/* Quiet Category Filter Tabs */}
       <div className="flex items-center gap-4 overflow-x-auto no-scrollbar mt-3.5 pb-1.5 border-b border-white/[0.07]">
         <button
           type="button"
-          onClick={() => setActiveCategory('all')}
+          onClick={() => {
+            setSemanticMatches(null);
+            setActiveCategory('all');
+          }}
           className={`text-xs font-light whitespace-nowrap pb-1 transition ${
-            activeCategory === 'all'
+            activeCategory === 'all' && !semanticMatches
               ? 'text-white border-b border-white/80'
               : 'text-white/40 hover:text-white/75'
           }`}
@@ -177,9 +273,12 @@ export const SettingsCatalogOverlay: React.FC<SettingsCatalogOverlayProps> = ({
           <button
             key={cat.id}
             type="button"
-            onClick={() => setActiveCategory(cat.id)}
+            onClick={() => {
+              setSemanticMatches(null);
+              setActiveCategory(cat.id);
+            }}
             className={`text-xs font-light whitespace-nowrap pb-1 transition ${
-              activeCategory === cat.id
+              activeCategory === cat.id && !semanticMatches
                 ? 'text-white border-b border-white/80'
                 : 'text-white/40 hover:text-white/75'
             }`}
@@ -192,9 +291,20 @@ export const SettingsCatalogOverlay: React.FC<SettingsCatalogOverlayProps> = ({
       {/* Scrollable Catalog List */}
       <div className="flex-1 overflow-y-auto no-scrollbar py-4 space-y-6">
         {groupedEntries.length === 0 ? (
-          <p className="text-sm font-light text-white/40 text-center py-10">
-            No matching settings found.
-          </p>
+          <div className="text-center py-10 space-y-3">
+            <p className="text-sm font-light text-white/40">No exact keyword matches found.</p>
+            {query.trim() && !semanticMatches && (
+              <button
+                type="button"
+                onClick={() => void runSemanticSearch()}
+                disabled={isSearchingSemantic}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 text-xs font-light text-white/90 transition"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-sky-200/85" />
+                <span>{isSearchingSemantic ? 'Matching by meaning...' : 'Try Smart Match'}</span>
+              </button>
+            )}
+          </div>
         ) : (
           groupedEntries.map(({ meta, entries }) => (
             <section key={meta.id} className="space-y-3">

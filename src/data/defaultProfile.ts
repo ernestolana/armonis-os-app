@@ -19,6 +19,7 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
     verb: 'Move',
     samplePrompts: [
       'I want to go home',
+      'Find coffee shops nearby',
       'Show my ride',
       'Show my map',
     ],
@@ -55,7 +56,8 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
     id: 'learn',
     verb: 'Learn',
     samplePrompts: [
-      'Explain solid-state batteries in one sentence',
+      'Latest news on solid-state batteries',
+      'Summarize https://ai.google.dev',
     ],
   },
   {

@@ -25,6 +25,7 @@ import type {
   ClockFormatMode,
   ConnectorProfile,
   EphemeralSettingMutation,
+  GroundedResponsePayload,
   OSInterpretationResult,
   OSSettingKey,
   ServiceExecutionDirective,
@@ -41,6 +42,7 @@ import { useVoiceEngine } from './hooks/useVoiceEngine';
 import { useOSSettings } from './hooks/useOSSettings';
 import { EphemeralSettingHUD } from './components/EphemeralSettingHUD';
 import { SettingsCatalogOverlay } from './components/SettingsCatalogOverlay';
+import { GroundedResultOverlay } from './components/GroundedResultOverlay';
 
 type ActiveOverlay =
   | 'none'
@@ -49,7 +51,8 @@ type ActiveOverlay =
   | 'ambiguity'
   | 'foreground_task'
   | 'auth_modal'
-  | 'settings_catalog';
+  | 'settings_catalog'
+  | 'grounded_result';
 
 const KEYBOARD_NUMBERS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
 const KEYBOARD_ROWS = [
@@ -183,12 +186,41 @@ export default function App() {
   const [briefStatusReply, setBriefStatusReply] = useState<string>('');
   const [ambiguityOptions, setAmbiguityOptions] = useState<AmbiguityOption[]>([]);
   const [ambiguityPrompt, setAmbiguityPrompt] = useState<string>('');
+  const [groundedResult, setGroundedResult] = useState<GroundedResponsePayload | null>(null);
+  const [mapEmbedMode, setMapEmbedMode] = useState<'place' | 'directions'>('place');
+  const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(null);
   const [previousInteractionId, setPreviousInteractionId] = useState<string | undefined>(undefined);
 
   // Sync keyboard numbers row preference whenever updated by voice/text/catalog
   useEffect(() => {
     setShowNumbersRow(settings.keyboardNumbersRow);
   }, [settings.keyboardNumbersRow]);
+
+  // Passively capture coordinates when Location Services are enabled for Maps Grounding & Directions
+  useEffect(() => {
+    if (!settings.locationServices) {
+      setUserLocation(null);
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+    let active = true;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        if (!active) return;
+        setUserLocation({
+          latitude: Number(pos.coords.latitude.toFixed(5)),
+          longitude: Number(pos.coords.longitude.toFixed(5)),
+        });
+      },
+      () => {
+        // Silently ignore permission denial or timeout so UX remains frictionless
+      },
+      { enableHighAccuracy: false, timeout: 6000, maximumAge: 300_000 }
+    );
+    return () => {
+      active = false;
+    };
+  }, [settings.locationServices]);
 
   // Apply real OS-wide typography scale via root rem sizing
   useEffect(() => {
@@ -275,6 +307,7 @@ export default function App() {
         setForegroundTaskId(id);
         setShowVideoControls(false);
         setIsVideoMutedFallback(false);
+        setMapEmbedMode('place');
         setOverlay('foreground_task');
       } else {
         setOverlay('none');
@@ -439,6 +472,16 @@ export default function App() {
         return;
       }
 
+      if (res.intentType === 'grounded_response' && res.groundedResponse) {
+        setBriefStatusReply('');
+        setGroundedResult(res.groundedResponse);
+        setOverlay('grounded_result');
+        if (res.spokenReply?.trim()) {
+          void speakBrief(res.spokenReply.trim());
+        }
+        return;
+      }
+
       if (res.intentType === 'connector_auth' && res.targetAuthConnectorId) {
         setBriefStatusReply('');
         const conn = connectors.find((c) => c.id === res.targetAuthConnectorId);
@@ -496,6 +539,7 @@ export default function App() {
               dnd,
               settings,
               battery,
+              userLocation: userLocation ?? undefined,
               homeAddress: DEFAULT_HOME_ADDRESS,
               categories,
               connectors,
@@ -557,6 +601,7 @@ export default function App() {
       previousInteractionId,
       setLiveTranscript,
       settings,
+      userLocation,
       volume,
     ]
   );
@@ -1273,6 +1318,26 @@ export default function App() {
           />
         )}
 
+        {/* OVERLAY 2C: GROUNDED GOOGLE SEARCH, MAPS DISCOVERY, URL CONTEXT & YOUTUBE */}
+        {overlay === 'grounded_result' && groundedResult && (
+          <GroundedResultOverlay
+            backgroundColor={backgroundColor}
+            payload={groundedResult}
+            onOpenPlaceOnMap={(placeName) =>
+              spawnOrUpdateTask({
+                connectorId: 'google-maps',
+                categoryVerb: 'Move',
+                surfaceType: 'map',
+                openInForeground: true,
+                title: placeName,
+                notificationText: `${placeName} • Active on Google Maps`,
+                destination: placeName,
+              })
+            }
+            onClose={() => setOverlay('none')}
+          />
+        )}
+
         {/* OVERLAY 3: DISAMBIGUATION SHEET (Borderless monochromatic choices) */}
         {overlay === 'ambiguity' && (
           <div
@@ -1467,6 +1532,37 @@ export default function App() {
 
                 {activeForegroundTask.surfaceType === 'map' ? (
                   <div className="my-5 flex-1 rounded-3xl overflow-hidden bg-white/[0.04] flex flex-col">
+                    {mapsApiKey && (
+                      <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/[0.07]">
+                        <span className="text-[10px] uppercase tracking-widest text-white/40">
+                          Google Maps Platform
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setMapEmbedMode('place')}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-light transition ${
+                              mapEmbedMode === 'place'
+                                ? 'bg-white text-[#0b0e18]'
+                                : 'bg-white/[0.06] text-white/60 hover:text-white/90'
+                            }`}
+                          >
+                            Place
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMapEmbedMode('directions')}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-light transition ${
+                              mapEmbedMode === 'directions'
+                                ? 'bg-white text-[#0b0e18]'
+                                : 'bg-white/[0.06] text-white/60 hover:text-white/90'
+                            }`}
+                          >
+                            Directions
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {mapsApiKey ? (
                       <iframe
                         title="Google Maps Navigation"
@@ -1474,9 +1570,21 @@ export default function App() {
                         loading="lazy"
                         allowFullScreen
                         referrerPolicy="no-referrer-when-downgrade"
-                        src={`https://www.google.com/maps/embed/v1/place?key=${encodeURIComponent(
-                          mapsApiKey
-                        )}&q=${encodeURIComponent(String(activeForegroundTask.payload.destination))}`}
+                        src={
+                          mapEmbedMode === 'directions'
+                            ? `https://www.google.com/maps/embed/v1/directions?key=${encodeURIComponent(
+                                mapsApiKey
+                              )}&origin=${encodeURIComponent(
+                                userLocation
+                                  ? `${userLocation.latitude},${userLocation.longitude}`
+                                  : DEFAULT_HOME_ADDRESS
+                              )}&destination=${encodeURIComponent(
+                                String(activeForegroundTask.payload.destination)
+                              )}`
+                            : `https://www.google.com/maps/embed/v1/place?key=${encodeURIComponent(
+                                mapsApiKey
+                              )}&q=${encodeURIComponent(String(activeForegroundTask.payload.destination))}`
+                        }
                       />
                     ) : (
                       <iframe
@@ -1488,9 +1596,11 @@ export default function App() {
                         )}&t=&z=14&ie=UTF8&iwloc=&output=embed`}
                       />
                     )}
-                    <div className="p-4 text-xs font-light text-white/75 flex items-center justify-between">
-                      <span>{String(activeForegroundTask.payload.destination)}</span>
-                      <span className="text-white/95">12 min</span>
+                    <div className="p-4 text-xs font-light text-white/75 flex items-center justify-between gap-3">
+                      <span className="truncate">{String(activeForegroundTask.payload.destination)}</span>
+                      <span className="text-white/95 shrink-0">
+                        {mapEmbedMode === 'directions' ? 'Live route' : '12 min'}
+                      </span>
                     </div>
                   </div>
                 ) : activeForegroundTask.surfaceType === 'ride' ? (

@@ -1,4 +1,4 @@
-export type SurfaceType = 'map' | 'ride' | 'message' | 'video' | 'generic';
+export type SurfaceType = 'map' | 'ride' | 'message' | 'video' | 'knowledge' | 'places' | 'generic';
 
 export interface VerbCategory {
   id: string;
@@ -165,6 +165,31 @@ export interface CategoryMutation {
   newVerb?: string;
 }
 
+export interface GroundedSourceLink {
+  title: string;
+  url: string;
+}
+
+export interface GroundedPlaceResult {
+  name: string;
+  url: string;
+  reviewSnippets?: string[];
+}
+
+export interface GroundedResponsePayload {
+  kind: 'search' | 'maps' | 'url_context' | 'youtube';
+  title: string;
+  summary: string;
+  sources?: GroundedSourceLink[];
+  places?: GroundedPlaceResult[];
+  youtubeVideoId?: string;
+}
+
+export interface SemanticSettingMatch {
+  settingKey: OSSettingKey;
+  score: number;
+}
+
 export interface OSInterpretationResult {
   intentType:
     | 'ephemeral_setting'
@@ -172,7 +197,8 @@ export interface OSInterpretationResult {
     | 'ambiguous_options'
     | 'foreground_surface'
     | 'category_customization'
-    | 'connector_auth';
+    | 'connector_auth'
+    | 'grounded_response';
   spokenReply: string;
   decisionRoute?: string;
   settingChange?: EphemeralSettingMutation;
@@ -181,6 +207,7 @@ export interface OSInterpretationResult {
   targetForegroundQuery?: string;
   categoryMutation?: CategoryMutation;
   targetAuthConnectorId?: string;
+  groundedResponse?: GroundedResponsePayload;
   interactionId?: string;
   ambientGradient?: string;
   decisionConfidence?: number;
@@ -196,6 +223,7 @@ export interface OSInterpretRequest {
     dnd: boolean;
     settings?: Partial<OSSettingsState>;
     battery?: BatteryTelemetry;
+    userLocation?: { latitude: number; longitude: number };
     homeAddress: string;
     categories: VerbCategory[];
     connectors: ConnectorProfile[];

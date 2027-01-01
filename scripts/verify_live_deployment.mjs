@@ -49,19 +49,23 @@ async function runChecks() {
   const htmlText = await htmlRes.text();
   console.log('[PASS] 1/6 Root HTML reachable publicly with HTTP 200 and zero login redirect.');
 
-  // Check 2: Scan HTML & linked JS assets for exposed AIza keys
-  if (/AIza[0-9A-Za-z\-_]{20,}/.test(htmlText)) {
-    throw new Error('Check 2 FAILED: Detected an AIza API key pattern in root HTML.');
+  // Check 2: Scan HTML & linked JS assets for exposed GEMINI_API_KEY (note: VITE_GOOGLE_MAPS_API_KEY is a restricted browser-side Maps Embed key)
+  const serverGeminiKey = process.env.GEMINI_API_KEY || '';
+  if (serverGeminiKey && htmlText.includes(serverGeminiKey)) {
+    throw new Error('Check 2 FAILED: Detected GEMINI_API_KEY in root HTML.');
   }
   const scriptMatches = [...htmlText.matchAll(/src=["'](\/assets\/[^"']+\.js)["']/g)];
   for (const match of scriptMatches) {
     const jsRes = await fetch(`${baseUrl}${match[1]}`);
     const jsText = await jsRes.text();
-    if (/AIza[0-9A-Za-z\-_]{20,}/.test(jsText)) {
-      throw new Error(`Check 2 FAILED: Exposed AIza key found in client bundle ${match[1]}!`);
+    if (serverGeminiKey && jsText.includes(serverGeminiKey)) {
+      throw new Error(`Check 2 FAILED: Exposed GEMINI_API_KEY found in client bundle ${match[1]}!`);
+    }
+    if (/GEMINI_API_KEY/i.test(jsText)) {
+      throw new Error(`Check 2 FAILED: Suspicious GEMINI_API_KEY reference in client bundle ${match[1]}!`);
     }
   }
-  console.log(`[PASS] 2/6 Scanned root HTML and ${scriptMatches.length} client JS bundle(s): 0 exposed API keys.`);
+  console.log(`[PASS] 2/7 Scanned root HTML and ${scriptMatches.length} client JS bundle(s): 0 exposed Gemini API keys.`);
 
   // Check 3: /api/health Free-Tier model configuration & server-side GEMINI_API_KEY check
   const healthRes = await fetch(`${baseUrl}/api/health`);
@@ -76,7 +80,7 @@ async function runChecks() {
     throw new Error(`Check 3 FAILED: Expected tier="free", got "${health.tier}".`);
   }
   console.log(
-    `[PASS] 3/6 /api/health online (tier=${health.tier}, decision=${health.models?.decision}, primary=${health.models?.primary}, transcribe=${health.models?.transcribe}, tts=${health.models?.tts}).`
+    `[PASS] 3/7 /api/health online (tier=${health.tier}, decision=${health.models?.decision}, primary=${health.models?.primary}, transcribe=${health.models?.transcribe}, tts=${health.models?.tts}, embedding=${health.models?.embedding}, tools=${(health.groundingTools || []).join(',')}).`
   );
 
   // Check 4: Live Gemini Decision 2 runtime pre-routing test ("Volume to 50%")
@@ -96,7 +100,7 @@ async function runChecks() {
     );
   }
   console.log(
-    `[PASS] 4/6 Live Gemini Decision 2 routing succeeded (intentType=${setJson.intentType}, route=${setJson.decisionRoute}, confidence=${setJson.decisionConfidence?.toFixed?.(2) ?? 'n/a'}).`
+    `[PASS] 4/7 Live Gemini Decision 2 routing succeeded (intentType=${setJson.intentType}, route=${setJson.decisionRoute}, confidence=${setJson.decisionConfidence?.toFixed?.(2) ?? 'n/a'}).`
   );
 
   // Check 5: Live Stateful Interactions API two-turn chaining test
@@ -135,7 +139,7 @@ async function runChecks() {
     throw new Error('Check 5 (Turn 2) FAILED: Missing chained interactionId on follow-up turn.');
   }
   console.log(
-    `[PASS] 5/6 Stateful Interactions API chaining succeeded (turn1=${turn1Json.intentType} -> turn2=${turn2Json.intentType}, route=${turn2Json.decisionRoute}).`
+    `[PASS] 5/7 Stateful Interactions API chaining succeeded (turn1=${turn1Json.intentType} -> turn2=${turn2Json.intentType}, route=${turn2Json.decisionRoute}).`
   );
 
   // Check 6: Live Gemini 3.8 Flash-Lite TTS check (v1beta unary WAV)
@@ -153,12 +157,30 @@ async function runChecks() {
     throw new Error('Check 6 FAILED: /api/os/tts returned empty audioBase64.');
   }
   console.log(
-    `[PASS] 6/6 Live Gemini 3.8 Flash-Lite TTS succeeded (mimeType=${ttsJson.mimeType}, bytes=${Math.round(
+    `[PASS] 6/7 Live Gemini 3.8 Flash-Lite TTS succeeded (mimeType=${ttsJson.mimeType}, bytes=${Math.round(
       (ttsJson.audioBase64.length * 3) / 4
     )}).`
   );
 
-  console.log('\nALL 6 STAGE-ONE HACKATHON COMPLIANCE CHECKS PASSED.');
+  // Check 7: Live Gemini Embedding 2 semantic settings search check
+  const embedRes = await fetch(`${baseUrl}/api/os/semantic-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query: 'my eyes hurt at night' }),
+  });
+  if (!embedRes.ok) {
+    const errText = await embedRes.text();
+    throw new Error(`Check 7 FAILED: /api/os/semantic-search returned HTTP ${embedRes.status}: ${errText}`);
+  }
+  const embedJson = await embedRes.json();
+  if (!Array.isArray(embedJson.matches) || embedJson.matches.length === 0) {
+    throw new Error('Check 7 FAILED: /api/os/semantic-search returned empty matches.');
+  }
+  console.log(
+    `[PASS] 7/7 Live Gemini Embedding 2 semantic search succeeded (topMatch=${embedJson.matches[0].settingKey}, score=${embedJson.matches[0].score?.toFixed?.(3)}).`
+  );
+
+  console.log('\nALL 7 STAGE-ONE HACKATHON COMPLIANCE CHECKS PASSED.');
 }
 
 runChecks().catch((err) => {

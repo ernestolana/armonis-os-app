@@ -26,15 +26,15 @@ Modern mobile operating systems force users to act as manual routers—hunting t
 
 ---
 
-## 3. Gemini API Write-Up *(~256 words — strictly within 150–300 word requirement)*
+## 3. Gemini API Write-Up *(~278 words — strictly within 150–300 word requirement)*
 
 Armonía OS runs entirely on the Gemini API Free Tier through the official `@google/genai` TypeScript SDK (`^3.8.0`), with `GEMINI_API_KEY` isolated on a Node.js and Express backend deployed to Cloud Run on port 8080.
 
-Every user command enters a two-stage server-side pipeline. First, `gemini-decision-2` on the `v1beta` Decisions API (`decisions.create`) evaluates two batched questions with zero generated output tokens: classifying the command route (ephemeral setting, foreground summon, verb customization, or service action) and estimating whether deeper reasoning is needed. High-confidence device settings and summons resolve immediately without consuming generation tokens.
+Every user command enters a two-stage server-side pipeline. First, `gemini-decision-2` on the `v1beta` Decisions API (`decisions.create`) evaluates two batched questions with zero generated output tokens: classifying the command across six routes (`ephemeral_setting`, `foreground_summon`, `category_customization`, `maps_discovery`, `web_grounding`, or `service_action`) and estimating whether deeper reasoning is needed. High-confidence device settings and summons resolve immediately without consuming generation tokens.
 
-All service actions, disambiguations, and follow-ups flow into the stateful `v1` Interactions API (`interactions.create`) with `store: true`, strict JSON schema outputs, and `previous_interaction_id` chaining so users can refine intents naturally across turns (such as switching a navigation request to a ride). Routine turns run on `gemini-3.5-flash-lite`, while complex or open-ended queries escalate to `gemini-helium` configured with `thinking_level: "minimal"`. For voice, a dedicated `v1beta` audio client runs `gemini-transcribe-1` as a server-side speech-to-text fallback and `gemini-3.8-flash-lite-tts` to synthesize brief unary WAV voice confirmations. All server calls enforce exponential backoff with random jitter on HTTP 429 and 503 responses.
+Service actions, disambiguations, and follow-ups flow into the stateful `v1` Interactions API (`interactions.create`) with `store: true`, strict JSON schema outputs, and `previous_interaction_id` chaining across `gemini-3.5-flash-lite` and `gemini-helium` (`thinking_level: "minimal"`). Real-world queries invoke built-in Gemini Free-Tier tools: `google_search` grounding with clickable citations, `google_maps` grounding with geolocation and clickable Maps venue cards, and `url_context` for live webpages and public YouTube video summaries. Inside the 29-setting Settings Catalog, an explicit Smart Match control uses `gemini-embedding-2` (`embedContent`) with lazily cached vectors for semantic search. For voice, a dedicated `v1beta` audio client runs `gemini-transcribe-1` as a server-side speech-to-text fallback and `gemini-3.8-flash-lite-tts` to synthesize brief unary WAV confirmations. All server calls enforce exponential backoff with jitter on HTTP 429 and 503 responses.
 
-Disclosures: Built newly between December 31, 2026, and January 10, 2027, using open-source packages (React, Vite, TypeScript, Tailwind CSS, Express, Lucide Icons), Google Maps Platform embed, browser Web Speech API, and Creative Commons CC-BY sample films from the Blender Foundation (Big Buck Bunny and Sintel).
+Disclosures: Built newly between December 31, 2026, and January 10, 2027, using open-source packages (React, Vite, TypeScript, Tailwind CSS, Express, Lucide Icons), Google Maps Platform Embed (Place and Directions), privacy-enhanced YouTube embeds, browser Web Speech API, and Creative Commons CC-BY sample films from the Blender Foundation (Big Buck Bunny and Sintel).
 
 ---
 
@@ -46,10 +46,14 @@ Disclosures: Built newly between December 31, 2026, and January 10, 2027, using 
   - `gemini-helium` (Interactions API `v1`, `thinking_level: "minimal"`)
   - `gemini-transcribe-1` (Interactions API `v1beta`)
   - `gemini-3.8-flash-lite-tts` (Interactions API `v1beta`)
-- **Google Tools**:
+  - `gemini-embedding-2` (Embeddings API `models.embedContent`)
+- **Built-In Gemini Tools & Google Platform Services**:
   - Official `@google/genai` SDK (`^3.8.0`)
+  - Google Search Grounding (`google_search`)
+  - Google Maps Grounding (`google_maps`)
+  - URL Context Tool (`url_context`) + Public YouTube Video Analysis & Embed
+  - Google Maps Platform (Embed API — Place & Directions modes)
   - Google AI Studio / Google Cloud Run / Firebase App Hosting
-  - Google Maps Platform (Embed)
 
 ---
 
