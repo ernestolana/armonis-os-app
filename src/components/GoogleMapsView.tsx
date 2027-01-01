@@ -437,9 +437,9 @@ function MapSurfaceContent({
   const durationText = mapState.routeSummary ? formatDuration(mapState.routeSummary.durationMillis) : '';
 
   return (
-    <div className="my-5 flex-1 rounded-3xl overflow-hidden bg-white/[0.04] flex flex-col">
+    <div className="my-3 sm:my-4 flex-1 min-h-0 rounded-3xl overflow-hidden bg-white/[0.04] flex flex-col">
       {/* Top Bar: Mode & Travel Selector */}
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/[0.07] gap-2">
+      <div className="flex items-center justify-between px-3.5 sm:px-4 py-2 sm:py-2.5 border-b border-white/[0.07] gap-2 shrink-0">
         <span className="text-[10px] uppercase tracking-widest text-white/40 truncate">
           Google Maps Platform
         </span>
@@ -478,8 +478,8 @@ function MapSurfaceContent({
         </div>
       </div>
 
-      {/* Interactive Maps JavaScript API Canvas (explicit height prevents 0x0 collapse) */}
-      <div className="relative flex-1 w-full min-h-[280px] bg-[#0d111d]">
+      {/* Interactive Maps JavaScript API Canvas (explicit flex height prevents 0x0 collapse and bottom cropping) */}
+      <div className="relative flex-1 min-h-[150px] w-full bg-[#0d111d]">
         {apiStatus === APILoadingStatus.FAILED || apiStatus === APILoadingStatus.AUTH_FAILURE ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-4">
             <MapPin className="w-7 h-7 text-sky-300/75" />
@@ -552,7 +552,7 @@ function MapSurfaceContent({
       </div>
 
       {/* Footer Info + Native Maps Handoff */}
-      <div className="p-4 text-xs font-light text-white/75 flex items-center justify-between gap-3">
+      <div className="px-3.5 py-2.5 sm:p-4 text-xs font-light text-white/75 flex items-center justify-between gap-3 shrink-0">
         <div className="min-w-0">
           <div className="text-white/95 truncate">
             {mapState.selectedPlace?.name || destination}

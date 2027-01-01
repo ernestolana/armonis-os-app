@@ -323,10 +323,16 @@ export default function App() {
     [connectors]
   );
 
-  const executePromptRef = useRef<(utterance: string) => Promise<void>>(async () => {});
+  const executePromptRef = useRef<
+    (utterance: string, opts?: { keepCurrentOverlay?: boolean }) => Promise<void>
+  >(async () => {});
+  const overlayRef = useRef<ActiveOverlay>(overlay);
+  overlayRef.current = overlay;
 
   const handleVoiceFinalUtterance = useCallback((finalUtterance: string) => {
-    void executePromptRef.current(finalUtterance);
+    void executePromptRef.current(finalUtterance, {
+      keepCurrentOverlay: overlayRef.current !== 'live_chat',
+    });
   }, []);
 
   const handleMicUnavailableFallback = useCallback(() => {
@@ -336,12 +342,15 @@ export default function App() {
 
   const {
     isCapturingCommand,
+    isAmbientCapture,
     isUsingRecorderFallback,
     isTranscribingAudio,
     liveTranscript,
     pauseCountdownKey,
+    ambientWindowKey,
     setLiveTranscript,
     startManualCapture,
+    extendAmbientWindow,
     finishRecorderCaptureNow,
     pauseForManualEdit,
     cancelCapture,
@@ -395,7 +404,7 @@ export default function App() {
   );
 
   const handleApplyResult = useCallback(
-    (res: OSInterpretationResult, originalUtterance: string) => {
+    (res: OSInterpretationResult, originalUtterance: string, keepCurrentOverlay = false) => {
       if (res.interactionId) setPreviousInteractionId(res.interactionId);
 
       // Direct actions execute silently & transparently with zero spoken or written feedback.
@@ -405,7 +414,9 @@ export default function App() {
         if (outcome.openCatalog) {
           setOverlay('settings_catalog');
         } else {
-          setOverlay('none');
+          if (!keepCurrentOverlay) {
+            setOverlay('none');
+          }
           if (outcome.hudKind) {
             triggerEphemeralHUD(outcome.hudKind);
           }
@@ -522,15 +533,18 @@ export default function App() {
       } else {
         setBriefStatusReply('');
       }
-      setOverlay('none');
+      if (!keepCurrentOverlay) {
+        setOverlay('none');
+      }
     },
     [applySettingMutation, connectors, findMatchingBackgroundTask, speakBrief, spawnOrUpdateTask, triggerEphemeralHUD]
   );
 
   const executePrompt = useCallback(
-    async (utterance: string) => {
+    async (utterance: string, opts?: { keepCurrentOverlay?: boolean }) => {
       const trimmed = utterance.trim();
       if (!trimmed) return;
+      const keepCurrentOverlay = Boolean(opts?.keepCurrentOverlay);
 
       cancelCapture();
       abortInFlightRequest();
@@ -543,7 +557,9 @@ export default function App() {
       setTextDraft(trimmed);
       setIsProcessing(true);
       setShowOnScreenKeyboard(false);
-      setOverlay('live_chat');
+      if (!keepCurrentOverlay) {
+        setOverlay('live_chat');
+      }
 
       try {
         const response = await fetch('/api/os/interpret', {
@@ -585,7 +601,7 @@ export default function App() {
         }
         const data = (await response.json()) as OSInterpretationResult;
         if (mySeq !== requestSeqRef.current) return;
-        handleApplyResult(data, trimmed);
+        handleApplyResult(data, trimmed, keepCurrentOverlay);
       } catch (err: unknown) {
         if (mySeq !== requestSeqRef.current) return;
         if ((err as { name?: string })?.name === 'AbortError') {
@@ -596,7 +612,9 @@ export default function App() {
           setBriefStatusReply(msg);
           window.setTimeout(() => setBriefStatusReply(''), 3500);
         }
-        setOverlay('none');
+        if (!keepCurrentOverlay) {
+          setOverlay('none');
+        }
       } finally {
         window.clearTimeout(clientTimeoutId);
         if (mySeq === requestSeqRef.current) {
@@ -629,12 +647,73 @@ export default function App() {
 
   executePromptRef.current = executePrompt;
 
+  // Global tap-anywhere listener: tapping any part of any screen activates a discrete 3-second
+  // voice capture window without disrupting the active view (ignores drags/scrolls and form controls).
+  useEffect(() => {
+    let downPos: { x: number; y: number } | null = null;
+
+    const onPointerDown = (e: PointerEvent) => {
+      downPos = { x: e.clientX, y: e.clientY };
+    };
+
+    const onClick = (e: MouseEvent) => {
+      if (downPos && Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 10) {
+        downPos = null;
+        return;
+      }
+      downPos = null;
+
+      if (overlay === 'live_chat' || settings.flashlight || isProcessing || isTranscribingAudio) {
+        return;
+      }
+      if (document.querySelector('[data-mic-busy="true"]')) {
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          'button, a, input, textarea, select, label, [role="button"], [data-no-ambient-voice="true"]'
+        )
+      ) {
+        return;
+      }
+
+      if (isCapturingCommand && isAmbientCapture) {
+        if (!liveTranscript.trim()) {
+          extendAmbientWindow(3000);
+        }
+        return;
+      }
+
+      startManualCapture({ ambientWindowMs: 3000, silentFallback: true });
+    };
+
+    document.addEventListener('pointerdown', onPointerDown, { passive: true });
+    document.addEventListener('click', onClick);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('click', onClick);
+    };
+  }, [
+    extendAmbientWindow,
+    isAmbientCapture,
+    isCapturingCommand,
+    isProcessing,
+    isTranscribingAudio,
+    liveTranscript,
+    overlay,
+    settings.flashlight,
+    startManualCapture,
+  ]);
+
   // Tap on Live Transcript -> Flags error, stops mic immediately, opens borderless On-Screen Keyboard
   const handleTapTranscriptToEdit = () => {
     if (isProcessing || isTranscribingAudio) return;
     pauseForManualEdit();
     setTextDraft(liveTranscript || textDraft);
     setShowOnScreenKeyboard(true);
+    setOverlay('live_chat');
     window.setTimeout(() => inputRef.current?.focus(), 40);
   };
 
@@ -719,8 +798,9 @@ export default function App() {
           backgroundPosition: 'center',
           filter: canvasFilter,
           ['--armonia-pause-ms' as string]: `${settings.speechPauseMs}ms`,
+          ['--armonia-ambient-ms' as string]: '3000ms',
         }}
-        className="min-h-screen w-full flex flex-col items-center justify-center transition-colors duration-700 select-none overflow-hidden"
+        className="h-[100dvh] w-full flex flex-col items-center justify-center transition-colors duration-700 select-none overflow-hidden"
       >
         {/* Warm Night Shift Atmospheric Screen Tint */}
         {settings.nightShift && (
@@ -730,8 +810,107 @@ export default function App() {
           />
         )}
 
+        {/* Discrete Non-Disruptive Ambient Live Transcript Bar (floats over any active screen) */}
+        {overlay !== 'live_chat' &&
+          (isAmbientCapture || isCapturingCommand || isTranscribingAudio || isProcessing) && (
+            <div
+              data-no-ambient-voice="true"
+              className="fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-1.5rem)] max-w-[390px] rounded-2xl bg-[#0b0e18]/82 backdrop-blur-2xl ring-1 ring-white/15 shadow-[0_10px_30px_rgba(0,0,0,0.48)] overflow-hidden animate-fade-up"
+            >
+              <div className="flex items-center gap-2.5 px-3.5 py-2.5">
+                {isProcessing || isTranscribingAudio ? (
+                  <span
+                    aria-hidden="true"
+                    className="w-2 h-2 rounded-full bg-sky-300 animate-pulse shrink-0"
+                  />
+                ) : (
+                  <span aria-hidden="true" className="flex items-center gap-0.5 h-3 shrink-0">
+                    <span className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq" />
+                    <span
+                      className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq"
+                      style={{ animationDelay: '0.16s' }}
+                    />
+                    <span
+                      className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq"
+                      style={{ animationDelay: '0.32s' }}
+                    />
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleTapTranscriptToEdit}
+                  disabled={isProcessing || isTranscribingAudio}
+                  aria-label="Live voice transcript. Tap to edit with keyboard."
+                  className="flex-1 min-w-0 text-left outline-none"
+                >
+                  <span className="block text-xs sm:text-sm font-light text-white/92 truncate">
+                    {isProcessing
+                      ? resolvingUtterance || 'Resolving...'
+                      : isTranscribingAudio
+                        ? 'Transcribing...'
+                        : liveTranscript ||
+                          (isUsingRecorderFallback ? 'Listening (tap Done)...' : 'Listening...')}
+                  </span>
+                </button>
+
+                {!isProcessing && !isTranscribingAudio && isUsingRecorderFallback && (
+                  <button
+                    type="button"
+                    onClick={finishRecorderCaptureNow}
+                    className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-[10px] font-light uppercase tracking-wider text-white shrink-0 transition"
+                  >
+                    Done
+                  </button>
+                )}
+
+                {!isProcessing && !isTranscribingAudio && !isUsingRecorderFallback && liveTranscript.trim() && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void executePrompt(liveTranscript, { keepCurrentOverlay: true })
+                    }
+                    aria-label="Send voice command"
+                    className="w-6 h-6 rounded-full bg-white text-[#0b0e18] hover:bg-white/90 flex items-center justify-center shrink-0 transition active:scale-95"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5 stroke-[2.25]" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    abortInFlightRequest();
+                    cancelCapture();
+                  }}
+                  aria-label="Dismiss voice listening"
+                  className="p-1 text-white/40 hover:text-white/85 shrink-0 transition"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* Subtle 3-second idle countdown or 2.5-second post-speech submit progress */}
+              {!isProcessing && !isTranscribingAudio && (
+                <div className="h-[1.5px] w-full bg-white/10 overflow-hidden">
+                  {pauseCountdownKey > 0 && liveTranscript ? (
+                    <div
+                      key={`ambient-pause-${pauseCountdownKey}`}
+                      className="h-full w-full bg-sky-200/80 animate-armonia-pause"
+                    />
+                  ) : ambientWindowKey > 0 ? (
+                    <div
+                      key={`ambient-win-${ambientWindowKey}`}
+                      className="h-full w-full bg-sky-300/65 animate-armonia-ambient"
+                    />
+                  ) : null}
+                </div>
+              )}
+            </div>
+          )}
+
         {mapsQuotaExceeded && (
-          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm w-full">
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2 text-xs md:text-sm text-center shrink-0 z-50 shadow-sm w-full">
             <span>
               Google Maps Platform quota reached. If you are the app owner, visit{' '}
               <a
@@ -746,8 +925,8 @@ export default function App() {
             </span>
           </div>
         )}
-        {/* Borderless OS Canvas Container */}
-        <div className="relative flex flex-col justify-between w-full h-screen max-w-[440px] px-6 py-8 overflow-hidden">
+        {/* Borderless OS Canvas Container (fits exact visible viewport height without cropping) */}
+        <div className="relative flex flex-col justify-between w-full flex-1 min-h-0 max-w-[480px] px-5 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-hidden">
           {/* Ephemeral Auto-Fading Settings HUD (Completely borderless, fades after 3.5s) */}
           {ephemeralHUD && (
             <EphemeralSettingHUD
@@ -766,7 +945,7 @@ export default function App() {
 
           {/* HOME SCREEN: Hidden cleanly when any overlay is active so clock numerals never bleed through */}
           <div
-            className={`flex-1 flex flex-col justify-between transition-opacity duration-200 ${
+            className={`flex-1 min-h-0 flex flex-col justify-between overflow-y-auto no-scrollbar transition-opacity duration-200 ${
               overlay === 'none' ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
           >
@@ -958,7 +1137,7 @@ export default function App() {
         {overlay === 'live_chat' && (
           <div
             style={{ backgroundColor }}
-            className="absolute inset-0 z-30 flex flex-col justify-between px-6 py-8 animate-fade-up"
+            className="absolute inset-0 z-30 flex flex-col justify-between min-h-0 px-5 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-hidden animate-fade-up"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -1245,7 +1424,7 @@ export default function App() {
                   ) : !isCapturingCommand ? (
                     <button
                       type="button"
-                      onClick={startManualCapture}
+                      onClick={() => startManualCapture()}
                       className="py-2 px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-xs font-light tracking-widest uppercase text-white/80 transition"
                     >
                       Listen
@@ -1268,7 +1447,7 @@ export default function App() {
         {overlay === 'categories' && (
           <div
             style={{ backgroundColor }}
-            className="absolute inset-0 z-30 flex flex-col justify-between px-7 py-8 animate-fade-up"
+            className="absolute inset-0 z-30 flex flex-col justify-between min-h-0 px-5 sm:px-7 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-hidden animate-fade-up"
           >
             <div className="flex items-center justify-between">
               <button
@@ -1400,7 +1579,7 @@ export default function App() {
         {overlay === 'ambiguity' && (
           <div
             style={{ backgroundColor }}
-            className="absolute inset-0 z-30 flex flex-col justify-between px-7 py-8 animate-fade-up"
+            className="absolute inset-0 z-30 flex flex-col justify-between min-h-0 px-5 sm:px-7 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-hidden animate-fade-up"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-light tracking-wider text-white/45">
@@ -1457,11 +1636,11 @@ export default function App() {
 
         {/* OVERLAY 4: FOREGROUND SERVICE VIEW (Full-Screen Cinema OR Summoned Ride / Map) */}
         {overlay === 'foreground_task' && activeForegroundTask && (
-          <div className="fixed inset-0 z-50 bg-[#0b0e18] flex flex-col justify-between animate-fade-up">
+          <div className="fixed inset-0 h-[100dvh] z-50 bg-[#0b0e18] flex flex-col justify-between overflow-hidden animate-fade-up">
             {activeForegroundTask.surfaceType === 'video' ? (
               <div
                 onClick={() => setShowVideoControls((s) => !s)}
-                className="relative w-full h-full flex items-center justify-center bg-black cursor-pointer"
+                className="relative w-full h-full min-h-0 flex items-center justify-center bg-black cursor-pointer"
               >
                 <video
                   ref={videoRef}
@@ -1490,7 +1669,7 @@ export default function App() {
                       }
                       setIsVideoMutedFallback(false);
                     }}
-                    className="absolute bottom-8 px-4 py-2 rounded-full bg-black/65 backdrop-blur-md text-xs font-light text-white/90 flex items-center gap-2"
+                    className="absolute bottom-[max(1.5rem,env(safe-area-inset-bottom))] px-4 py-2 rounded-full bg-black/65 backdrop-blur-md text-xs font-light text-white/90 flex items-center gap-2"
                   >
                     <VolumeX className="w-3.5 h-3.5" />
                     <span>Tap to unmute</span>
@@ -1500,21 +1679,21 @@ export default function App() {
                 {showVideoControls && (
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/75 flex flex-col justify-between p-7 animate-fade-up"
+                    className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/75 flex flex-col justify-between px-6 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] animate-fade-up"
                   >
-                    <div className="flex items-center justify-between">
-                      <div>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
                         <div className="text-[11px] uppercase tracking-widest text-white/45">
                           {activeForegroundTask.serviceName}
                         </div>
-                        <div className="text-base font-light text-white/95">
+                        <div className="text-base font-light text-white/95 truncate">
                           {String(activeForegroundTask.payload.mediaTitle)}
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => setOverlay('none')}
-                        className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 text-xs font-light text-white"
+                        className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 text-xs font-light text-white shrink-0"
                       >
                         Background
                       </button>
@@ -1572,13 +1751,15 @@ export default function App() {
                 )}
               </div>
             ) : (
-              <div className="flex-1 max-w-[440px] w-full mx-auto px-6 py-8 flex flex-col justify-between">
-                <div className="flex items-center justify-between">
-                  <div>
+              <div className="flex-1 min-h-0 h-full max-w-[520px] w-full mx-auto px-5 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] flex flex-col justify-between overflow-hidden">
+                <div className="flex items-center justify-between gap-3 shrink-0">
+                  <div className="min-w-0">
                     <div className="text-[11px] uppercase tracking-widest text-white/40">
                       {activeForegroundTask.serviceName}
                     </div>
-                    <h3 className="text-lg font-light text-white/95">{activeForegroundTask.title}</h3>
+                    <h3 className="text-base sm:text-lg font-light text-white/95 truncate">
+                      {activeForegroundTask.title}
+                    </h3>
                   </div>
                   <button
                     type="button"
@@ -1653,7 +1834,7 @@ export default function App() {
                     setBackgroundTasks((prev) => prev.filter((t) => t.id !== activeForegroundTask.id));
                     setOverlay('none');
                   }}
-                  className="w-full py-3 rounded-2xl bg-white/[0.05] hover:bg-white/[0.1] text-xs font-light uppercase tracking-widest text-white/60 hover:text-white transition"
+                  className="shrink-0 w-full py-3 rounded-2xl bg-white/[0.05] hover:bg-white/[0.1] text-xs font-light uppercase tracking-widest text-white/60 hover:text-white transition"
                 >
                   End Service
                 </button>
@@ -1666,7 +1847,7 @@ export default function App() {
         {overlay === 'auth_modal' && pendingAuthConnector && (
           <div
             style={{ backgroundColor }}
-            className="absolute inset-0 z-40 flex flex-col justify-between px-7 py-8 animate-fade-up"
+            className="absolute inset-0 z-40 flex flex-col justify-between min-h-0 px-5 sm:px-7 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-hidden animate-fade-up"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-light tracking-widest uppercase text-white/40">

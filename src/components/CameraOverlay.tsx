@@ -720,7 +720,10 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#05070d] text-white flex flex-col animate-fade-up select-none">
+    <div
+      data-mic-busy={isRecording || isListeningQuestion ? 'true' : undefined}
+      className="fixed inset-0 h-[100dvh] z-50 bg-[#05070d] text-white flex flex-col overflow-hidden animate-fade-up select-none"
+    >
       {/* Hidden device image picker fallback */}
       <input
         ref={fileInputRef}
@@ -1286,7 +1289,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
           </div>
 
           {/* Bottom Mode Selector + Shutter Bar */}
-          <div className="relative z-20 px-6 pt-5 pb-8 bg-gradient-to-t from-black/90 via-black/60 to-transparent space-y-5">
+          <div className="relative z-20 shrink-0 px-5 sm:px-6 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/90 via-black/60 to-transparent space-y-4 sm:space-y-5">
             {/* 4 Minimalist Camera Modes */}
             <div className="flex items-center justify-center gap-5">
               {(

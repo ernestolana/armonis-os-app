@@ -176,7 +176,7 @@ export const SettingsCatalogOverlay: React.FC<SettingsCatalogOverlayProps> = ({
   return (
     <div
       style={{ backgroundColor: settings.backgroundColor }}
-      className="absolute inset-0 z-30 flex flex-col px-6 py-7 animate-fade-up"
+      className="absolute inset-0 z-30 flex flex-col min-h-0 px-5 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-hidden animate-fade-up"
     >
       {/* Header */}
       <div className="flex items-center justify-between">

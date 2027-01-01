@@ -1,9 +1,12 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="h-full">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/logo.png" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <meta name="theme-color" content="#0b0e18" />
     <meta
       name="description"
@@ -16,8 +19,8 @@
     />
     <title>Armonía OS</title>
   </head>
-  <body class="bg-[#0b0e18] text-white antialiased selection:bg-white/15 overflow-hidden">
-    <div id="root"></div>
+  <body class="h-[100dvh] bg-[#0b0e18] text-white antialiased selection:bg-white/15 overflow-hidden">
+    <div id="root" class="h-full w-full"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
