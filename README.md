@@ -4,6 +4,10 @@ Armonía OS is an experimental, verb-driven Progressive Web OS built as a full-s
 
 Every AI capability in Armonía OS runs **100% on the Gemini API Free Tier** via the official `@google/genai` SDK (`^3.8.0`), with `GEMINI_API_KEY` protected strictly behind server-side Express routes and never bundled into browser assets.
 
+## Comprehensive User Manual (PDF)
+
+Read the full 15-page **[Armonía OS Comprehensive User Manual (PDF)](./docs/Armonia_OS_User_Manual.pdf)** for a complete operating guide covering quick-start gestures, PWA installation & Web Share Target, the 7 customizable verb categories, the full 30-setting catalog, adaptive WCAG 2.1 luminance theming, Python quantitative utilities, Live Visual Co-Pilot & Live Interpreter, Dual-Mode Workspace Fabric, asynchronous Cloud Kernel Daemons, the On-Device Privacy Shield, 8-model architecture diagrams, API endpoints, and troubleshooting.
+
 ## Core Design Principles
 
 1. **Minimalist Borderless Canvas & Adaptive WCAG 2.1 Luminance Theming**: The idle home screen displays only the current time, date, an optional 1-line proactive situational whisper (when high confidence and not in Do Not Disturb), active background notifications, and the single Armonía emblem trigger—with zero borders, outlines, or card boxes anywhere in the OS. Dynamic canvas color changes automatically compute WCAG 2.1 relative luminance (`src/utils/themeLuminance.ts`) to switch typography, charts, and translucent surfaces between light and dark ink while keeping camera/video feeds dark-backed.
@@ -42,10 +46,13 @@ armonia-os/
 ├── package.json                        # Client + server build, start, and verify:live scripts
 ├── .env.example                        # 8-model Free-Tier environment template
 ├── SUBMISSION.md                       # Competition submission copy, demo script, and checklist
+├── docs/
+│   └── Armonia_OS_User_Manual.pdf      # Comprehensive 15-page User Manual & Operating Guide (PDF)
 ├── public/
 │   ├── manifest.json                   # Installable PWA manifest + Web Share Target (/share-target)
 │   └── sw.js                           # Offline shell cache & share-target handler
 ├── scripts/
+│   ├── build_user_manual.mjs           # Automated publication-grade PDF manual generator
 │   └── verify_live_deployment.mjs      # Automated 12-point live URL, key-scan & Gemini runtime verifier
 ├── shared/
 │   ├── types.ts                        # Shared OS, compute, workspace, daemon & Co-Pilot types
