@@ -91,8 +91,8 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
           onApplyMutation({ setting: settingKey, booleanValue: !active });
           onRefreshTimer(hudKind);
         }}
-        className={`px-3 py-1 rounded-full text-[11px] font-light tracking-wide transition shrink-0 ${
-          active ? 'bg-white text-[#0b0e18]' : 'bg-white/10 text-white/70 hover:bg-white/20'
+        className={`py-1 text-xs font-light tracking-widest uppercase transition shrink-0 ${
+          active ? 'text-white' : 'text-white/38 hover:text-white/75'
         }`}
       >
         {active ? 'On' : 'Off'}
@@ -103,8 +103,9 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
   return (
     <div
       onPointerDown={() => onRefreshTimer(hudKind)}
-      className="absolute top-8 left-6 right-6 z-50 rounded-2xl bg-black/65 backdrop-blur-2xl ring-1 ring-white/10 px-5 py-4 animate-fade-up shadow-[0_12px_36px_rgba(0,0,0,0.45)]"
+      className="fixed top-0 left-0 right-0 z-50 bg-gradient-to-b from-[#0b0e18]/92 via-[#0b0e18]/65 to-transparent backdrop-blur-md pt-[max(1rem,env(safe-area-inset-top))] pb-6 px-6 animate-fade-up"
     >
+      <div className="max-w-[440px] mx-auto">
       {/* Volume */}
       {(hudKind === 'volume' || hudKind === 'mute') && (
         <div className="flex items-center gap-3.5">
@@ -211,18 +212,18 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
                 onApplyMutation({ setting: 'show_battery_on_home', booleanValue: !settings.showBatteryOnHome });
                 onRefreshTimer('show_battery_on_home');
               }}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-light transition shrink-0 ${
+              className={`py-1 text-[11px] font-light tracking-wide transition shrink-0 ${
                 settings.showBatteryOnHome
-                  ? 'bg-white text-[#0b0e18]'
-                  : 'bg-white/10 text-white/75 hover:bg-white/20'
+                  ? 'text-white underline underline-offset-4'
+                  : 'text-white/45 hover:text-white/85'
               }`}
             >
               {settings.showBatteryOnHome ? 'Shown on home' : 'Show on home'}
             </button>
           </div>
-          <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+          <div className="h-[2px] w-full bg-white/10 overflow-hidden">
             <div
-              className={`h-full rounded-full transition-all duration-500 ${
+              className={`h-full transition-all duration-500 ${
                 battery.charging
                   ? 'bg-emerald-300/90'
                   : battery.level <= 20
@@ -266,7 +267,7 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
             <Type className="w-4 h-4 text-white/75" />
             <span className="text-xs font-light text-white/85">Text Size</span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-3.5">
             {(['compact', 'standard', 'large'] as TextScaleMode[]).map((mode) => (
               <button
                 key={mode}
@@ -275,10 +276,10 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
                   onApplyMutation({ setting: 'text_scale', stringValue: mode });
                   onRefreshTimer('text_scale');
                 }}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-light capitalize transition ${
+                className={`text-xs font-light capitalize transition ${
                   settings.textScale === mode
-                    ? 'bg-white text-[#0b0e18]'
-                    : 'bg-white/10 text-white/65 hover:bg-white/20'
+                    ? 'text-white underline underline-offset-4'
+                    : 'text-white/40 hover:text-white/80'
                 }`}
               >
                 {mode}
@@ -295,7 +296,7 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
             <Clock className="w-4 h-4 text-white/75" />
             <span className="text-xs font-light text-white/85">Clock Format</span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-3.5">
             {(['24h', '12h'] as ClockFormatMode[]).map((fmt) => (
               <button
                 key={fmt}
@@ -304,10 +305,10 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
                   onApplyMutation({ setting: 'clock_format', stringValue: fmt });
                   onRefreshTimer('clock_format');
                 }}
-                className={`px-3 py-1 rounded-full text-[11px] font-light transition ${
+                className={`text-xs font-light transition ${
                   settings.clockFormat === fmt
-                    ? 'bg-white text-[#0b0e18]'
-                    : 'bg-white/10 text-white/65 hover:bg-white/20'
+                    ? 'text-white underline underline-offset-4'
+                    : 'text-white/40 hover:text-white/80'
                 }`}
               >
                 {fmt}
@@ -327,7 +328,7 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
           <button
             type="button"
             onClick={onOpenCatalog}
-            className="px-3 py-1 rounded-full bg-white/12 text-[11px] font-light text-white/90 hover:bg-white/20 transition"
+            className="text-xs font-light text-white/85 hover:text-white underline underline-offset-4 transition"
           >
             {LANGUAGE_LABELS[settings.speechLanguage]}
           </button>
@@ -416,6 +417,7 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
           <span>All settings restored to defaults</span>
         </div>
       )}
+      </div>
     </div>
   );
 };

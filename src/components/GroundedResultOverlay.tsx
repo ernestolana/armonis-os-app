@@ -145,10 +145,10 @@ export const GroundedResultOverlay: React.FC<GroundedResultOverlayProps> = ({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto no-scrollbar py-5 space-y-5">
-        {/* Direct Privacy-Enhanced YouTube Player (when unambiguous or tapped from list) */}
+      <div className="flex-1 overflow-y-auto no-scrollbar py-5 space-y-6">
+        {/* Direct Privacy-Enhanced YouTube Player (frameless, zero borders/rings) */}
         {selectedVideoId && (
-          <div className="w-full aspect-video rounded-2xl overflow-hidden bg-black/70 ring-1 ring-white/10">
+          <div className="w-full aspect-video overflow-hidden bg-black">
             <iframe
               key={selectedVideoId}
               title={displayTitle || 'YouTube video player'}
@@ -186,44 +186,42 @@ export const GroundedResultOverlay: React.FC<GroundedResultOverlayProps> = ({
           )}
         </div>
 
-        {/* Quiet fallback indicator when live grounding quota was throttled */}
+        {/* Quiet fallback notice without side border */}
         {payload.fallbackNotice && (
-          <div className="text-[11px] font-light text-white/45 border-l border-white/15 pl-3">
+          <div className="text-[11px] font-light text-white/42">
             {payload.fallbackNotice}
           </div>
         )}
 
-        {/* YouTube Multi-Option List with Left-Aligned Video Thumbnails (in the same interface) */}
+        {/* YouTube Multi-Option List: separated naturally by left-aligned thumbnails with zero bounding boxes */}
         {otherVideos.length > 0 && (
-          <section className="space-y-2.5 pt-1">
+          <section className="space-y-4 pt-1">
             {selectedVideoId && (
-              <div className="text-[10px] font-normal tracking-widest uppercase text-white/45">
+              <div className="text-[10px] font-normal tracking-widest uppercase text-white/40">
                 More YouTube Options
               </div>
             )}
-            <div className="space-y-2.5">
+            <div className="space-y-4">
               {otherVideos.map((video) => (
                 <button
                   key={video.videoId}
                   type="button"
                   onClick={() => setSelectedVideoId(video.videoId)}
-                  className="group w-full flex items-start gap-3.5 rounded-2xl bg-white/[0.04] hover:bg-white/[0.09] p-2.5 text-left transition"
+                  className="group w-full flex items-start gap-3.5 text-left transition"
                 >
                   {/* Left-Aligned 16:9 Thumbnail */}
-                  <div className="relative w-32 h-[72px] rounded-xl overflow-hidden bg-black/50 shrink-0 ring-1 ring-white/10">
+                  <div className="relative w-32 h-[72px] rounded-md overflow-hidden bg-black/50 shrink-0">
                     <img
                       src={video.thumbnailUrl}
                       alt={video.title}
                       loading="lazy"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
-                    <span className="absolute inset-0 bg-black/20 group-hover:bg-black/35 flex items-center justify-center transition">
-                      <span className="w-7 h-7 rounded-full bg-black/65 text-white flex items-center justify-center opacity-85 group-hover:opacity-100">
-                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                      </span>
+                    <span className="absolute inset-0 bg-black/15 group-hover:bg-black/35 flex items-center justify-center transition">
+                      <Play className="w-5 h-5 text-white/90 fill-current drop-shadow" />
                     </span>
                     {video.duration && (
-                      <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-normal tabular-nums text-white/95 leading-none">
+                      <span className="absolute bottom-1 right-1 px-1 py-0.5 bg-black/75 text-[10px] font-normal tabular-nums text-white/95 leading-none">
                         {video.duration}
                       </span>
                     )}
@@ -231,14 +229,14 @@ export const GroundedResultOverlay: React.FC<GroundedResultOverlayProps> = ({
 
                   {/* Right Metadata */}
                   <div className="min-w-0 flex-1 py-0.5 space-y-1">
-                    <div className="text-sm font-light text-white/95 leading-snug line-clamp-2">
+                    <div className="text-sm font-light text-white/90 group-hover:text-white leading-snug line-clamp-2 transition">
                       {video.title}
                     </div>
-                    <div className="text-[11px] font-light text-white/50 truncate">
+                    <div className="text-[11px] font-light text-white/45 truncate">
                       {video.channel}
                     </div>
                     {video.views && (
-                      <div className="text-[10px] font-light text-white/35 truncate">
+                      <div className="text-[10px] font-light text-white/32 truncate">
                         {video.views}
                       </div>
                     )}
@@ -249,27 +247,22 @@ export const GroundedResultOverlay: React.FC<GroundedResultOverlayProps> = ({
           </section>
         )}
 
-        {/* Google Maps Grounded Places (Mandatory clickable Maps links + review snippets + Place/Directions buttons) */}
+        {/* Google Maps Grounded Places (Boundaryless typography + direct action links) */}
         {safePlaces.length > 0 && (
-          <section className="space-y-2.5 pt-1">
-            <div className="text-[10px] font-normal tracking-widest uppercase text-white/45">
+          <section className="space-y-4 pt-1">
+            <div className="text-[10px] font-normal tracking-widest uppercase text-white/40">
               Places on Google Maps
             </div>
-            <div className="space-y-2.5">
+            <div className="space-y-5">
               {safePlaces.map((place, idx) => (
-                <div
-                  key={`${place.url}-${idx}`}
-                  className="rounded-2xl bg-white/[0.04] px-4 py-3.5 space-y-2.5"
-                >
-                  <div className="flex items-start justify-between gap-2.5">
-                    <div className="min-w-0">
-                      <div className="text-sm font-light text-white/95">{place.name}</div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                <div key={`${place.url}-${idx}`} className="space-y-2">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <div className="text-base font-light text-white/95 min-w-0">{place.name}</div>
+                    <div className="flex items-center gap-3 shrink-0">
                       <button
                         type="button"
                         onClick={() => onOpenPlaceOnMap(place.name, 'place')}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-[11px] font-light text-white/85 transition"
+                        className="inline-flex items-center gap-1 text-[11px] font-light text-white/55 hover:text-white transition"
                       >
                         <MapPin className="w-3 h-3" />
                         <span>Place</span>
@@ -277,7 +270,7 @@ export const GroundedResultOverlay: React.FC<GroundedResultOverlayProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenPlaceOnMap(place.name, 'directions')}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-light text-white transition"
+                        className="inline-flex items-center gap-1 text-[11px] font-light text-sky-200/85 hover:text-white transition"
                       >
                         <Navigation className="w-3 h-3" />
                         <span>Directions</span>
@@ -286,9 +279,9 @@ export const GroundedResultOverlay: React.FC<GroundedResultOverlayProps> = ({
                   </div>
 
                   {place.reviewSnippets && place.reviewSnippets.length > 0 && (
-                    <div className="space-y-1.5 border-l border-white/15 pl-3">
+                    <div className="space-y-1 pl-2">
                       {place.reviewSnippets.map((snippet, sIdx) => (
-                        <p key={sIdx} className="text-xs font-light italic text-white/55 leading-snug">
+                        <p key={sIdx} className="text-xs font-light italic text-white/50 leading-snug">
                           &ldquo;{snippet}&rdquo;
                         </p>
                       ))}
@@ -299,7 +292,7 @@ export const GroundedResultOverlay: React.FC<GroundedResultOverlayProps> = ({
                     href={place.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-light text-sky-200/85 hover:text-sky-100 underline underline-offset-4 transition"
+                    className="inline-flex items-center gap-1.5 text-xs font-light text-sky-200/75 hover:text-sky-100 underline underline-offset-4 transition"
                   >
                     <span>Open in Google Maps</span>
                     <ExternalLink className="w-3 h-3" />
@@ -310,28 +303,30 @@ export const GroundedResultOverlay: React.FC<GroundedResultOverlayProps> = ({
           </section>
         )}
 
-        {/* Google Search / URL Context Citations */}
+        {/* Google Search / URL Context Citations (Boundaryless list) */}
         {safeSources.length > 0 && !selectedVideoId && (
-          <section className="space-y-2 pt-1">
-            <div className="text-[10px] font-normal tracking-widest uppercase text-white/45">
+          <section className="space-y-3 pt-1">
+            <div className="text-[10px] font-normal tracking-widest uppercase text-white/40">
               Verified Sources
             </div>
-            <div className="space-y-2">
+            <div className="space-y-3.5">
               {safeSources.map((src, idx) => (
                 <a
                   key={`${src.url}-${idx}`}
                   href={src.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center justify-between gap-3 rounded-2xl bg-white/[0.035] hover:bg-white/[0.08] px-4 py-3 transition"
+                  className="group flex items-center justify-between gap-3 py-0.5 transition"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-light text-white/90 truncate">{src.title}</div>
-                    <div className="text-[11px] font-light text-white/40 truncate">
+                    <div className="text-sm font-light text-white/85 group-hover:text-white truncate transition">
+                      {src.title}
+                    </div>
+                    <div className="text-[11px] font-light text-white/38 truncate">
                       {formatHostname(src.url)}
                     </div>
                   </div>
-                  <ExternalLink className="w-3.5 h-3.5 text-white/40 shrink-0" />
+                  <ExternalLink className="w-3.5 h-3.5 text-white/35 group-hover:text-white/80 shrink-0 transition" />
                 </a>
               ))}
             </div>

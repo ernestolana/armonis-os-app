@@ -437,18 +437,18 @@ function MapSurfaceContent({
   const durationText = mapState.routeSummary ? formatDuration(mapState.routeSummary.durationMillis) : '';
 
   return (
-    <div className="my-3 sm:my-4 flex-1 min-h-0 rounded-3xl overflow-hidden bg-white/[0.04] flex flex-col">
-      {/* Top Bar: Mode & Travel Selector */}
-      <div className="flex items-center justify-between px-3.5 sm:px-4 py-2 sm:py-2.5 border-b border-white/[0.07] gap-2 shrink-0">
-        <span className="text-[10px] uppercase tracking-widest text-white/40 truncate">
-          Google Maps Platform
+    <div className="my-2 sm:my-3 flex-1 min-h-0 flex flex-col overflow-hidden">
+      {/* Unboxed Mode & Travel Selector */}
+      <div className="flex items-center justify-between py-2 gap-2 shrink-0">
+        <span className="text-[10px] uppercase tracking-widest text-white/35 truncate">
+          Google Maps
         </span>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-4 shrink-0">
           {mode === 'directions' && (
             <button
               type="button"
               onClick={() => setTravelMode((m) => (m === 'DRIVING' ? 'WALKING' : 'DRIVING'))}
-              className="px-2.5 py-1 rounded-lg text-[11px] font-light bg-white/[0.06] text-white/75 hover:text-white transition"
+              className="text-xs font-light text-white/60 hover:text-white transition"
             >
               {travelMode === 'DRIVING' ? 'Drive' : 'Walk'}
             </button>
@@ -456,10 +456,10 @@ function MapSurfaceContent({
           <button
             type="button"
             onClick={() => onModeChange('place')}
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-light transition ${
+            className={`text-xs font-light transition ${
               mode === 'place' || mode === 'search'
-                ? 'bg-white text-[#0b0e18]'
-                : 'bg-white/[0.06] text-white/60 hover:text-white/90'
+                ? 'text-white underline underline-offset-4'
+                : 'text-white/40 hover:text-white/85'
             }`}
           >
             {mode === 'search' ? 'Search' : 'Place'}
@@ -467,10 +467,10 @@ function MapSurfaceContent({
           <button
             type="button"
             onClick={() => onModeChange('directions')}
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-light transition ${
+            className={`text-xs font-light transition ${
               mode === 'directions'
-                ? 'bg-white text-[#0b0e18]'
-                : 'bg-white/[0.06] text-white/60 hover:text-white/90'
+                ? 'text-white underline underline-offset-4'
+                : 'text-white/40 hover:text-white/85'
             }`}
           >
             Directions
@@ -478,7 +478,7 @@ function MapSurfaceContent({
         </div>
       </div>
 
-      {/* Interactive Maps JavaScript API Canvas (explicit flex height prevents 0x0 collapse and bottom cropping) */}
+      {/* Interactive Maps JavaScript API Canvas (frameless, zero bounding box) */}
       <div className="relative flex-1 min-h-[150px] w-full bg-[#0d111d]">
         {apiStatus === APILoadingStatus.FAILED || apiStatus === APILoadingStatus.AUTH_FAILURE ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-4">
@@ -490,7 +490,7 @@ function MapSurfaceContent({
               href={externalMapsUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white text-[#0b0e18] text-xs font-medium hover:bg-white/90 transition"
+              className="inline-flex items-center gap-2 py-2 text-xs font-light text-sky-200 hover:text-white underline underline-offset-4 transition"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>Open in Google Maps</span>
@@ -520,30 +520,30 @@ function MapSurfaceContent({
           </GoogleMap>
         )}
 
-        {/* Quiet Floating Route / Loading Chip */}
+        {/* Boundaryless Top Gradient Route / Loading Readout */}
         {mapState.loading && apiStatus !== APILoadingStatus.FAILED && (
-          <div className="pointer-events-none absolute top-3 left-3 px-3 py-1.5 rounded-full bg-[#0b0e18]/80 backdrop-blur-md text-[11px] font-light text-white/85 flex items-center gap-2">
+          <div className="pointer-events-none absolute top-0 left-0 right-0 px-3 py-2.5 bg-gradient-to-b from-[#0b0e18]/85 to-transparent text-[11px] font-light text-white/85 flex items-center gap-2">
             <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
             <span>{mode === 'directions' ? 'Computing route...' : 'Locating...'}</span>
           </div>
         )}
 
         {!mapState.loading && (durationText || distanceText) && mode === 'directions' && (
-          <div className="pointer-events-none absolute top-3 left-3 px-3.5 py-2 rounded-2xl bg-[#0b0e18]/85 backdrop-blur-md text-xs font-light text-white flex items-center gap-2.5 shadow-lg">
+          <div className="pointer-events-none absolute top-0 left-0 right-0 px-3 py-2.5 bg-gradient-to-b from-[#0b0e18]/88 to-transparent text-xs font-light text-white flex items-center gap-2">
             <Navigation className="w-3.5 h-3.5 text-sky-300 shrink-0" />
             <span className="font-normal text-sky-200">{durationText}</span>
-            {distanceText && <span className="text-white/55">• {distanceText}</span>}
+            {distanceText && <span className="text-white/60">· {distanceText}</span>}
           </div>
         )}
 
         {!mapState.loading && mapState.error && (
-          <div className="absolute bottom-3 left-3 right-3 px-3.5 py-2.5 rounded-2xl bg-[#0b0e18]/90 backdrop-blur-md text-xs font-light text-amber-200/90 flex items-center justify-between gap-3">
+          <div className="absolute bottom-0 left-0 right-0 px-3 py-2.5 bg-gradient-to-t from-[#0b0e18]/92 via-[#0b0e18]/75 to-transparent text-xs font-light text-amber-200/90 flex items-center justify-between gap-3">
             <span className="leading-snug">{mapState.error}</span>
             <a
               href={externalMapsUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="shrink-0 text-white underline"
+              className="shrink-0 text-white underline underline-offset-4"
             >
               Open Maps
             </a>
@@ -552,14 +552,14 @@ function MapSurfaceContent({
       </div>
 
       {/* Footer Info + Native Maps Handoff */}
-      <div className="px-3.5 py-2.5 sm:p-4 text-xs font-light text-white/75 flex items-center justify-between gap-3 shrink-0">
+      <div className="pt-2.5 pb-1 text-xs font-light text-white/75 flex items-center justify-between gap-3 shrink-0">
         <div className="min-w-0">
           <div className="text-white/95 truncate">
             {mapState.selectedPlace?.name || destination}
           </div>
           {mapState.selectedPlace?.address &&
             mapState.selectedPlace.address !== mapState.selectedPlace.name && (
-              <div className="text-[11px] text-white/45 truncate mt-0.5">
+              <div className="text-[11px] text-white/42 truncate mt-0.5">
                 {mapState.selectedPlace.address}
               </div>
             )}
@@ -568,11 +568,11 @@ function MapSurfaceContent({
           href={externalMapsUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 text-sky-200/90 hover:text-white shrink-0 transition"
+          className="inline-flex items-center gap-1.5 text-sky-200/85 hover:text-white shrink-0 transition"
         >
           <span>
             {mode === 'directions' && durationText
-              ? `${durationText} • Maps`
+              ? `${durationText} · Maps`
               : mode === 'directions'
                 ? 'Open route'
                 : 'Open Maps'}

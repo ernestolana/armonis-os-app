@@ -663,7 +663,6 @@ export default function App() {
         setAmbiguityPrompt(promptText);
         setAmbiguityOptions(res.ambiguityOptions);
         setOverlay('ambiguity');
-        void speakBrief(promptText);
         return;
       }
 
@@ -736,9 +735,6 @@ export default function App() {
         setBriefStatusReply('');
         setGroundedResult(res.groundedResponse);
         setOverlay('grounded_result');
-        if (res.spokenReply?.trim()) {
-          void speakBrief(res.spokenReply.trim());
-        }
         return;
       }
 
@@ -757,7 +753,6 @@ export default function App() {
       // Pure informational / clarifying response when no direct action was returned
       if (res.spokenReply?.trim()) {
         setBriefStatusReply(res.spokenReply.trim());
-        void speakBrief(res.spokenReply.trim());
         window.setTimeout(() => setBriefStatusReply(''), 5500);
       } else {
         setBriefStatusReply('');
@@ -776,7 +771,6 @@ export default function App() {
       groundedResult,
       pauseForManualEdit,
       pendingAuthConnector,
-      speakBrief,
       spawnOrUpdateTask,
       triggerEphemeralHUD,
     ]
@@ -1138,7 +1132,7 @@ export default function App() {
           />
         )}
 
-        {/* Discrete Non-Disruptive Ambient Live Transcript Bar (floats over any active screen) */}
+        {/* Discrete Boundaryless Ambient Live Transcript Strip (floats over any active screen) */}
         {overlay !== 'live_chat' &&
           (isAmbientCapture || isCapturingCommand || isTranscribingAudio || isProcessing) && (
             <div
@@ -1154,99 +1148,98 @@ export default function App() {
                   handleTapTranscriptToEdit();
                 }
               }}
-              className="fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-1.5rem)] max-w-[390px] rounded-2xl bg-[#0b0e18]/82 hover:bg-[#111626]/90 active:scale-[0.99] backdrop-blur-2xl ring-1 ring-white/15 shadow-[0_10px_30px_rgba(0,0,0,0.48)] overflow-hidden cursor-text transition animate-fade-up"
+              className="fixed top-0 left-0 right-0 z-[70] pt-[max(0.65rem,env(safe-area-inset-top))] pb-3 px-5 bg-gradient-to-b from-[#0b0e18]/90 via-[#0b0e18]/60 to-transparent backdrop-blur-md cursor-text transition animate-fade-up"
             >
-              <div className="flex items-center gap-2.5 px-3.5 py-2.5">
-                {isProcessing || isTranscribingAudio ? (
-                  <span
-                    aria-hidden="true"
-                    className="w-2 h-2 rounded-full bg-sky-300 animate-pulse shrink-0"
-                  />
-                ) : (
-                  <span aria-hidden="true" className="flex items-center gap-0.5 h-3 shrink-0">
-                    <span className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq" />
+              <div className="max-w-[440px] mx-auto">
+                <div className="flex items-center gap-2.5 py-1">
+                  {isProcessing || isTranscribingAudio ? (
                     <span
-                      className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq"
-                      style={{ animationDelay: '0.16s' }}
+                      aria-hidden="true"
+                      className="w-1.5 h-1.5 rounded-full bg-sky-200 animate-pulse shrink-0"
                     />
-                    <span
-                      className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq"
-                      style={{ animationDelay: '0.32s' }}
-                    />
+                  ) : (
+                    <span aria-hidden="true" className="flex items-center gap-0.5 h-3 shrink-0">
+                      <span className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq" />
+                      <span
+                        className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq"
+                        style={{ animationDelay: '0.16s' }}
+                      />
+                      <span
+                        className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq"
+                        style={{ animationDelay: '0.32s' }}
+                      />
+                    </span>
+                  )}
+
+                  <span className="flex-1 min-w-0 text-left text-xs sm:text-sm font-light text-white/92 truncate">
+                    {isProcessing
+                      ? resolvingUtterance || 'Resolving...'
+                      : isTranscribingAudio
+                        ? 'Transcribing...'
+                        : liveTranscript || 'Listening · tap to type'}
                   </span>
-                )}
 
-                <span className="flex-1 min-w-0 text-left text-xs sm:text-sm font-light text-white/92 truncate">
-                  {isProcessing
-                    ? resolvingUtterance || 'Resolving...'
-                    : isTranscribingAudio
-                      ? 'Transcribing...'
-                      : liveTranscript ||
-                        (isUsingRecorderFallback
-                          ? 'Listening · tap to type'
-                          : 'Listening · tap to type')}
-                </span>
+                  {!isProcessing && !isTranscribingAudio && isUsingRecorderFallback && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        finishRecorderCaptureNow();
+                      }}
+                      className="px-1.5 py-0.5 text-[11px] font-light uppercase tracking-widest text-white/80 hover:text-white shrink-0 transition"
+                    >
+                      Done
+                    </button>
+                  )}
 
-                {!isProcessing && !isTranscribingAudio && isUsingRecorderFallback && (
+                  {!isProcessing && !isTranscribingAudio && liveTranscript.trim() && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void executePrompt(liveTranscript, { keepCurrentOverlay: true });
+                      }}
+                      aria-label="Send voice command"
+                      className="p-1 text-white/85 hover:text-white flex items-center justify-center shrink-0 transition"
+                    >
+                      <ArrowUp className="w-4 h-4 stroke-[2]" />
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
-                      finishRecorderCaptureNow();
+                      abortInFlightRequest();
+                      cancelCapture();
                     }}
-                    className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-[10px] font-light uppercase tracking-wider text-white shrink-0 transition"
+                    aria-label="Dismiss voice listening"
+                    className="p-1 text-white/40 hover:text-white/85 shrink-0 transition"
                   >
-                    Done
+                    <X className="w-3.5 h-3.5" />
                   </button>
-                )}
-
-                {!isProcessing && !isTranscribingAudio && !isUsingRecorderFallback && liveTranscript.trim() && (
-                  <button
-                    type="button"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void executePrompt(liveTranscript, { keepCurrentOverlay: true });
-                    }}
-                    aria-label="Send voice command"
-                    className="w-6 h-6 rounded-full bg-white text-[#0b0e18] hover:bg-white/90 flex items-center justify-center shrink-0 transition active:scale-95"
-                  >
-                    <ArrowUp className="w-3.5 h-3.5 stroke-[2.25]" />
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    abortInFlightRequest();
-                    cancelCapture();
-                  }}
-                  aria-label="Dismiss voice listening"
-                  className="p-1 text-white/40 hover:text-white/85 shrink-0 transition"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {/* Subtle 3-second idle countdown or 2.5-second post-speech submit progress */}
-              {!isProcessing && !isTranscribingAudio && (
-                <div className="h-[1.5px] w-full bg-white/10 overflow-hidden">
-                  {pauseCountdownKey > 0 && liveTranscript ? (
-                    <div
-                      key={`ambient-pause-${pauseCountdownKey}`}
-                      className="h-full w-full bg-sky-200/80 animate-armonia-pause"
-                    />
-                  ) : ambientWindowKey > 0 ? (
-                    <div
-                      key={`ambient-win-${ambientWindowKey}`}
-                      className="h-full w-full bg-sky-300/65 animate-armonia-ambient"
-                    />
-                  ) : null}
                 </div>
-              )}
+
+                {/* Subtle hairline countdown */}
+                {!isProcessing && !isTranscribingAudio && (
+                  <div className="h-[1px] w-full bg-white/[0.08] overflow-hidden mt-1">
+                    {pauseCountdownKey > 0 && liveTranscript ? (
+                      <div
+                        key={`ambient-pause-${pauseCountdownKey}`}
+                        className="h-full w-full bg-sky-200/75 animate-armonia-pause"
+                      />
+                    ) : ambientWindowKey > 0 ? (
+                      <div
+                        key={`ambient-win-${ambientWindowKey}`}
+                        className="h-full w-full bg-sky-300/60 animate-armonia-ambient"
+                      />
+                    ) : null}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -1424,11 +1417,11 @@ export default function App() {
             )}
 
             {!dnd && backgroundTasks.length > 0 && (
-              <div className="mt-9 w-full space-y-2 max-h-44 overflow-y-auto no-scrollbar">
+              <div className="mt-9 w-full space-y-3.5 max-h-44 overflow-y-auto no-scrollbar px-1">
                 {backgroundTasks.map((task) => (
                   <div
                     key={task.id}
-                    className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] text-left transition animate-fade-up"
+                    className="flex items-center justify-between gap-3 py-1 text-left transition animate-fade-up"
                   >
                     <button
                       type="button"
@@ -1442,25 +1435,27 @@ export default function App() {
                         }
                         setOverlay('foreground_task');
                       }}
-                      className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left group"
                     >
-                      <span className="w-7 h-7 rounded-full bg-white/[0.06] flex items-center justify-center shrink-0 text-white/70">
-                        {task.surfaceType === 'map' && <Navigation className="w-3.5 h-3.5" />}
-                        {task.surfaceType === 'ride' && <Car className="w-3.5 h-3.5" />}
-                        {task.surfaceType === 'message' && <MessageSquare className="w-3.5 h-3.5" />}
-                        {task.surfaceType === 'video' && <Play className="w-3.5 h-3.5" />}
+                      <span className="shrink-0 text-white/55 group-hover:text-white/90 transition">
+                        {task.surfaceType === 'map' && <Navigation className="w-4 h-4" />}
+                        {task.surfaceType === 'ride' && <Car className="w-4 h-4" />}
+                        {task.surfaceType === 'message' && <MessageSquare className="w-4 h-4" />}
+                        {task.surfaceType === 'video' && <Play className="w-4 h-4" />}
                       </span>
                       <span className="min-w-0 block">
-                        <span className="block text-[10px] text-white/40 uppercase tracking-widest">
+                        <span className="block text-[10px] text-white/38 uppercase tracking-widest">
                           {task.serviceName}
                         </span>
-                        <span className="block text-sm font-light text-white/85 truncate">{task.statusText}</span>
+                        <span className="block text-sm font-light text-white/85 group-hover:text-white truncate transition">
+                          {task.statusText}
+                        </span>
                       </span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setBackgroundTasks((prev) => prev.filter((t) => t.id !== task.id))}
-                      className="p-1.5 text-white/30 hover:text-white/75 transition"
+                      className="p-1.5 text-white/30 hover:text-white/80 transition"
                       aria-label="Dismiss notification"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -1539,7 +1534,7 @@ export default function App() {
                     }
                   }}
                   aria-label="Live transcription. Tap to edit with keyboard."
-                  className="cursor-text py-6 px-3 rounded-2xl hover:bg-white/[0.03] focus-visible:ring-1 focus-visible:ring-white/25 outline-none transition"
+                  className="cursor-text py-6 outline-none transition"
                 >
                   <p className="text-2xl sm:text-3xl font-extralight leading-relaxed text-white/95 min-h-[88px]">
                     {liveTranscript ||
@@ -1552,7 +1547,7 @@ export default function App() {
                   </p>
 
                   {pauseCountdownKey > 0 && (liveTranscript || textDraft) && (
-                    <div className="mt-4 h-[2px] w-full rounded-full bg-white/10 overflow-hidden">
+                    <div className="mt-4 h-[1.5px] w-full bg-white/10 overflow-hidden">
                       <div
                         key={pauseCountdownKey}
                         className="h-full w-full bg-sky-200/75 animate-armonia-pause"
@@ -1560,15 +1555,15 @@ export default function App() {
                     </div>
                   )}
 
-                  <p className="mt-3.5 text-xs font-light text-white/40">
+                  <p className="mt-3.5 text-xs font-light text-white/38">
                     {liveTranscript || textDraft
-                      ? `Tap text to correct · pauses ${pauseSecondsLabel}s to execute`
-                      : 'Tap transcription anytime to correct with keyboard'}
+                      ? `Tap text to edit · pauses ${pauseSecondsLabel}s to run`
+                      : 'Tap anywhere here to type'}
                   </p>
                 </div>
               ) : (
-                <div className="space-y-4 animate-fade-up">
-                  <div className="relative flex items-center">
+                <div className="space-y-6 animate-fade-up">
+                  <div className="relative flex items-center gap-3">
                     <input
                       ref={inputRef}
                       type="text"
@@ -1577,28 +1572,28 @@ export default function App() {
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') void executePrompt(textDraft);
                       }}
-                      placeholder="Type or correct intent..."
+                      placeholder="Type intent..."
                       autoFocus
-                      className="w-full pl-4 pr-14 py-3.5 rounded-2xl bg-white/[0.06] text-lg font-light text-white placeholder:text-white/30 outline-none focus:ring-1 focus:ring-white/20"
+                      className="w-full py-2 bg-transparent border-0 ring-0 outline-none focus:outline-none focus:ring-0 caret-white text-2xl sm:text-3xl font-extralight text-white placeholder:text-white/22"
                     />
                     <button
                       type="button"
                       onClick={() => void executePrompt(textDraft)}
                       disabled={!textDraft.trim()}
                       aria-label="Send intent"
-                      className="absolute right-2 w-9 h-9 rounded-full bg-white text-[#0b0e18] hover:bg-white/90 disabled:bg-white/15 disabled:text-white/35 flex items-center justify-center transition active:scale-95"
+                      className="shrink-0 p-2 text-white hover:text-sky-200 disabled:text-white/20 flex items-center justify-center transition active:scale-95"
                     >
-                      <ArrowUp className="w-4 h-4 stroke-[2.25]" />
+                      <ArrowUp className="w-5 h-5 stroke-[1.75]" />
                     </button>
                   </div>
-                  <div className="flex flex-wrap gap-x-4 gap-y-2 px-1">
+                  <div className="flex flex-wrap gap-x-4 gap-y-2">
                     {[
                       'Open camera',
                       'Take a selfie',
                       'Live translate to Spanish',
                       'Show settings catalog',
-                      'Check battery',
-                      'I want to go home',
+                      'Show me running actions',
+                      'Drive home',
                     ].map((suggestion) => (
                       <button
                         key={suggestion}
@@ -1607,7 +1602,7 @@ export default function App() {
                           setTextDraft(suggestion);
                           inputRef.current?.focus();
                         }}
-                        className="text-xs font-light text-white/35 hover:text-white/80 transition text-left"
+                        className="text-xs font-light text-white/32 hover:text-white/80 transition text-left"
                       >
                         {suggestion}
                       </button>
@@ -1617,13 +1612,13 @@ export default function App() {
               )}
             </div>
 
-            {/* Bottom Section: Borderless On-Screen Keyboard OR Quiet Monochromatic Navigation */}
+            {/* Bottom Section: Boundaryless On-Screen Keyboard OR Quiet Monochromatic Navigation */}
             {!isProcessing &&
               !isTranscribingAudio &&
               (showOnScreenKeyboard ? (
                 <div className="space-y-1.5 pt-2 select-none animate-fade-up">
                   {showNumbersRow && (
-                    <div className="flex justify-center gap-1 pb-0.5">
+                    <div className="flex justify-center gap-0.5 pb-0.5">
                       {KEYBOARD_NUMBERS.map((numChar) => (
                         <button
                           key={numChar}
@@ -1632,7 +1627,7 @@ export default function App() {
                             setTextDraft((prev) => prev + numChar);
                             inputRef.current?.focus();
                           }}
-                          className="h-10 flex-1 max-w-[36px] rounded-xl bg-white/[0.05] hover:bg-white/[0.12] active:scale-95 text-sm font-light text-white/90 transition"
+                          className="h-10 flex-1 max-w-[36px] text-sm font-light text-white/75 hover:text-white active:scale-90 transition"
                         >
                           {numChar}
                         </button>
@@ -1640,7 +1635,7 @@ export default function App() {
                     </div>
                   )}
                   {KEYBOARD_ROWS.map((row, idx) => (
-                    <div key={idx} className="flex justify-center gap-1">
+                    <div key={idx} className="flex justify-center gap-0.5">
                       {row.map((keyChar) => (
                         <button
                           key={keyChar}
@@ -1649,21 +1644,19 @@ export default function App() {
                             setTextDraft((prev) => prev + keyChar);
                             inputRef.current?.focus();
                           }}
-                          className="h-10 flex-1 max-w-[36px] rounded-xl bg-white/[0.05] hover:bg-white/[0.12] active:scale-95 text-sm font-light text-white/90 transition"
+                          className="h-10 flex-1 max-w-[36px] text-base font-light text-white/82 hover:text-white active:scale-90 transition"
                         >
                           {keyChar}
                         </button>
                       ))}
                     </div>
                   ))}
-                  <div className="flex justify-center gap-1.5 pt-1">
+                  <div className="flex justify-center items-center gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => setShowNumbersRow((s) => !s)}
-                      className={`h-10 px-3 rounded-xl text-xs font-light transition ${
-                        showNumbersRow
-                          ? 'bg-white/20 text-white'
-                          : 'bg-white/[0.05] hover:bg-white/[0.12] text-white/70'
+                      className={`h-10 px-3 text-xs font-light tracking-wider transition ${
+                        showNumbersRow ? 'text-white' : 'text-white/45 hover:text-white/85'
                       }`}
                     >
                       123
@@ -1674,7 +1667,7 @@ export default function App() {
                         setTextDraft((prev) => prev + ' ');
                         inputRef.current?.focus();
                       }}
-                      className="h-10 flex-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] text-xs font-light text-white/70 transition"
+                      className="h-10 flex-1 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/80 transition"
                     >
                       space
                     </button>
@@ -1684,7 +1677,7 @@ export default function App() {
                         setTextDraft((prev) => prev.slice(0, -1));
                         inputRef.current?.focus();
                       }}
-                      className="h-10 px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] text-white/75 flex items-center transition"
+                      className="h-10 px-3 text-white/55 hover:text-white flex items-center transition"
                       aria-label="Backspace"
                     >
                       <Delete className="w-4 h-4" />
@@ -1694,9 +1687,9 @@ export default function App() {
                       onClick={() => void executePrompt(textDraft)}
                       disabled={!textDraft.trim()}
                       aria-label="Send intent"
-                      className="h-10 w-12 rounded-xl bg-white text-[#0b0e18] hover:bg-white/90 disabled:bg-white/15 disabled:text-white/35 flex items-center justify-center transition active:scale-95"
+                      className="h-10 px-3 text-white hover:text-sky-200 disabled:text-white/20 flex items-center justify-center transition active:scale-95"
                     >
-                      <ArrowUp className="w-4 h-4 stroke-[2.25]" />
+                      <ArrowUp className="w-4 h-4 stroke-[2]" />
                     </button>
                   </div>
                   <div className="pt-2 flex items-center justify-between px-1">
@@ -1740,7 +1733,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={finishRecorderCaptureNow}
-                      className="py-2 px-5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-light tracking-widest uppercase text-white transition"
+                      className="py-2 text-xs font-light tracking-widest uppercase text-white/85 hover:text-white transition"
                     >
                       Done speaking
                     </button>
@@ -1749,15 +1742,15 @@ export default function App() {
                       type="button"
                       onClick={() => void executePrompt(liveTranscript || textDraft)}
                       aria-label="Send intent"
-                      className="w-10 h-10 rounded-full bg-white text-[#0b0e18] hover:bg-white/90 flex items-center justify-center transition active:scale-95"
+                      className="p-2 text-white hover:text-sky-200 flex items-center justify-center transition active:scale-95"
                     >
-                      <ArrowUp className="w-4 h-4 stroke-[2.25]" />
+                      <ArrowUp className="w-5 h-5 stroke-[1.75]" />
                     </button>
                   ) : !isCapturingCommand ? (
                     <button
                       type="button"
                       onClick={() => startManualCapture()}
-                      className="py-2 px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-xs font-light tracking-widest uppercase text-white/80 transition"
+                      className="py-2 text-xs font-light tracking-widest uppercase text-white/75 hover:text-white transition"
                     >
                       Listen
                     </button>
@@ -1952,13 +1945,13 @@ export default function App() {
                   </div>
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="space-y-6">
                   {backgroundTasks.map((task) => {
                     const isLastForeground = task.id === foregroundTaskId;
                     return (
                       <div
                         key={task.id}
-                        className="flex items-center justify-between gap-3 rounded-2xl bg-white/[0.04] hover:bg-white/[0.07] px-4 py-3.5 transition"
+                        className="flex items-center justify-between gap-3 py-1 transition"
                       >
                         <button
                           type="button"
@@ -1975,9 +1968,9 @@ export default function App() {
                             }
                             setOverlay('foreground_task');
                           }}
-                          className="flex items-center gap-3.5 min-w-0 flex-1 text-left"
+                          className="flex items-center gap-3.5 min-w-0 flex-1 text-left group"
                         >
-                          <span className="shrink-0 w-9 h-9 rounded-full bg-white/[0.06] flex items-center justify-center text-white/65">
+                          <span className="shrink-0 text-white/55 group-hover:text-white transition">
                             {task.surfaceType === 'map' && <Navigation className="w-4 h-4" />}
                             {task.surfaceType === 'ride' && <Car className="w-4 h-4" />}
                             {task.surfaceType === 'message' && <MessageSquare className="w-4 h-4" />}
@@ -1985,7 +1978,7 @@ export default function App() {
                           </span>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                              <span className="text-[11px] uppercase tracking-widest text-white/40 truncate">
+                              <span className="text-[11px] uppercase tracking-widest text-white/38 truncate">
                                 {task.serviceName}
                               </span>
                               {isLastForeground && (
@@ -1994,10 +1987,10 @@ export default function App() {
                                 </span>
                               )}
                             </div>
-                            <div className="text-sm font-light text-white/92 truncate mt-0.5">
+                            <div className="text-base font-light text-white/90 group-hover:text-white truncate mt-0.5 transition">
                               {task.title}
                             </div>
-                            <div className="text-xs font-light text-white/45 truncate mt-0.5">
+                            <div className="text-xs font-light text-white/40 truncate mt-0.5">
                               {task.statusText}
                             </div>
                           </div>
@@ -2012,7 +2005,7 @@ export default function App() {
                               setForegroundTaskId(null);
                             }
                           }}
-                          className="shrink-0 px-2.5 py-1.5 rounded-full text-xs font-light text-white/45 hover:text-white/90 hover:bg-white/[0.08] transition"
+                          className="shrink-0 py-1.5 px-2 text-xs font-light tracking-wider uppercase text-white/38 hover:text-white transition"
                           aria-label={`Exit ${task.title}`}
                         >
                           Exit
@@ -2024,8 +2017,8 @@ export default function App() {
               )}
             </div>
 
-            <div className="pt-2 shrink-0 flex items-center justify-between gap-3 border-t border-white/[0.06]">
-              <span className="text-[11px] font-light text-white/35 truncate">
+            <div className="pt-2 shrink-0 flex items-center justify-between gap-3">
+              <span className="text-[11px] font-light text-white/32 truncate">
                 Say: “Exit” · “Background” · “Switch to map” · “Close all”
               </span>
               <button
@@ -2104,13 +2097,13 @@ export default function App() {
               </button>
             </div>
 
-            <div className="my-auto space-y-5">
+            <div className="my-auto space-y-6">
               {ambiguityPrompt && (
-                <p className="text-xl font-extralight text-white/95 leading-snug px-1">
+                <p className="text-xl font-extralight text-white/95 leading-snug">
                   {ambiguityPrompt}
                 </p>
               )}
-              <div className="space-y-3.5">
+              <div className="space-y-5">
                 {ambiguityOptions.map((opt) => (
                 <button
                   key={opt.id}
@@ -2129,16 +2122,16 @@ export default function App() {
                       mediaStreamUrl: opt.mediaStreamUrl,
                     })
                   }
-                  className="w-full py-3 px-4 rounded-2xl bg-white/[0.04] hover:bg-white/[0.09] text-left transition block"
+                  className="w-full py-1 text-left transition block group"
                 >
-                  <div className="text-lg font-light text-white/95">{opt.label}</div>
-                  <div className="text-xs font-light text-white/45 mt-1">{opt.description}</div>
+                  <div className="text-lg font-light text-white/88 group-hover:text-white transition">{opt.label}</div>
+                  <div className="text-xs font-light text-white/40 mt-0.5">{opt.description}</div>
                 </button>
               ))}
               </div>
             </div>
 
-            <p className="text-xs font-light text-center text-white/35">
+            <p className="text-xs font-light text-center text-white/32">
               Runs silently in background once chosen
             </p>
           </div>
@@ -2203,7 +2196,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setOverlay('none')}
-                        className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 text-xs font-light text-white shrink-0"
+                        className="py-2 text-xs font-light tracking-widest uppercase text-white/75 hover:text-white shrink-0 transition"
                       >
                         Background
                       </button>
@@ -2222,9 +2215,9 @@ export default function App() {
                             videoRef.current.pause();
                           }
                         }}
-                        className="w-16 h-16 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md flex items-center justify-center text-white transition"
+                        className="p-4 text-white/90 hover:text-white transition active:scale-95"
                       >
-                        {isVideoPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6" />}
+                        {isVideoPlaying ? <Pause className="w-8 h-8" /> : <Play className="w-8 h-8" />}
                       </button>
                     </div>
 
@@ -2252,7 +2245,7 @@ export default function App() {
                           setBackgroundTasks((prev) => prev.filter((t) => t.id !== activeForegroundTask.id));
                           setOverlay('none');
                         }}
-                        className="text-xs font-light text-white/65 hover:text-white px-3 py-1.5"
+                        className="text-xs font-light tracking-widest uppercase text-white/60 hover:text-white px-2 py-1.5"
                       >
                         Close
                       </button>
@@ -2274,7 +2267,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setOverlay('none')}
-                    className="px-3.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-xs font-light text-white/80"
+                    className="py-1.5 text-xs font-light tracking-widest uppercase text-white/55 hover:text-white transition shrink-0"
                   >
                     Background
                   </button>
@@ -2291,7 +2284,7 @@ export default function App() {
                       onModeChange={setMapEmbedMode}
                     />
                   ) : (
-                    <div className="my-5 flex-1 rounded-3xl overflow-hidden bg-white/[0.04] flex flex-col">
+                    <div className="my-3 flex-1 min-h-0 flex flex-col overflow-hidden">
                       <iframe
                         title="Google Maps Route Preview"
                         className="w-full flex-1 border-0"
@@ -2300,41 +2293,41 @@ export default function App() {
                           String(activeForegroundTask.payload.destination)
                         )}&t=&z=14&ie=UTF8&iwloc=&output=embed`}
                       />
-                      <div className="p-4 text-xs font-light text-white/75 flex items-center justify-between gap-3">
+                      <div className="pt-3 text-xs font-light text-white/75 flex items-center justify-between gap-3">
                         <span className="truncate">{String(activeForegroundTask.payload.destination)}</span>
                         <span className="text-white/95 shrink-0">Google Maps</span>
                       </div>
                     </div>
                   )
                 ) : activeForegroundTask.surfaceType === 'ride' ? (
-                  <div className="my-auto p-6 rounded-3xl bg-white/[0.04] space-y-5">
-                    <div className="flex items-center justify-between text-xs font-light text-white/60">
-                      <span>Driver Mateo • Electric Sedan</span>
+                  <div className="my-auto py-6 space-y-5">
+                    <div className="flex items-center justify-between text-xs font-light text-white/55">
+                      <span>Driver Mateo · Electric Sedan</span>
                       <span className="text-white/90">4 min away</span>
                     </div>
-                    <div className="text-2xl font-extralight text-white/95">
+                    <div className="text-2xl sm:text-3xl font-extralight text-white/95 leading-snug">
                       Heading to {String(activeForegroundTask.payload.destination)}
                     </div>
-                    <div className="w-full bg-white/10 h-1 rounded-full overflow-hidden">
+                    <div className="w-full bg-white/10 h-[1.5px] overflow-hidden">
                       <div className="bg-white/80 h-full w-2/3 animate-pulse" />
                     </div>
                   </div>
                 ) : activeForegroundTask.surfaceType === 'message' ? (
-                  <div className="my-auto p-6 rounded-3xl bg-white/[0.04] space-y-4">
-                    <div className="flex items-center justify-between text-xs font-light text-white/55">
+                  <div className="my-auto py-6 space-y-4">
+                    <div className="flex items-center justify-between text-xs font-light text-white/50">
                       <span>To {String(activeForegroundTask.payload.recipientName || 'Contact')}</span>
                       <span className="text-emerald-200/80">Delivered</span>
                     </div>
-                    <div className="text-xl font-extralight text-white/95 leading-relaxed">
+                    <div className="text-2xl font-extralight text-white/95 leading-relaxed">
                       &ldquo;{String(activeForegroundTask.payload.messageBody || activeForegroundTask.statusText)}&rdquo;
                     </div>
-                    <div className="text-[11px] font-light text-white/40">
+                    <div className="text-[11px] font-light text-white/38">
                       Sent silently via {activeForegroundTask.serviceName}
                     </div>
                   </div>
                 ) : (
-                  <div className="my-auto p-6 rounded-3xl bg-white/[0.04]">
-                    <div className="text-sm font-light text-white/75">{activeForegroundTask.statusText}</div>
+                  <div className="my-auto py-6">
+                    <div className="text-base font-light text-white/80">{activeForegroundTask.statusText}</div>
                   </div>
                 )}
 
@@ -2344,7 +2337,7 @@ export default function App() {
                     setBackgroundTasks((prev) => prev.filter((t) => t.id !== activeForegroundTask.id));
                     setOverlay('none');
                   }}
-                  className="shrink-0 w-full py-3 rounded-2xl bg-white/[0.05] hover:bg-white/[0.1] text-xs font-light uppercase tracking-widest text-white/60 hover:text-white transition"
+                  className="shrink-0 w-full py-2.5 text-xs font-light uppercase tracking-widest text-white/45 hover:text-white transition"
                 >
                   End Service
                 </button>
@@ -2399,7 +2392,7 @@ export default function App() {
                     setOverlay('none');
                   }
                 }}
-                className="w-full py-3.5 rounded-2xl bg-white/12 hover:bg-white/20 text-white text-sm font-light tracking-wide transition"
+                className="py-3 text-sm font-light tracking-widest uppercase text-white hover:text-sky-200 underline underline-offset-8 decoration-white/30 transition"
               >
                 Authorize Once
               </button>

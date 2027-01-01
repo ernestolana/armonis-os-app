@@ -38,7 +38,7 @@ export const DEFAULT_OS_SETTINGS: OSSettingsState = {
   backgroundColor: '#0b0e18',
   ambientGradient: null,
   dnd: false,
-  voiceReplies: true,
+  voiceReplies: false,
   haptics: true,
   nightShift: false,
   textScale: 'standard',

@@ -1,28 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: {
-      isFinal: boolean;
-      [altIndex: number]: { transcript: string };
-    };
-  };
-}
-
-interface SpeechRecognitionLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort?: () => void;
-}
-
 const WAKE_WORD_REGEX = /^\s*(armon[ií]a|harmonia)[,:\s]*/i;
 const SPEECH_PAUSE_SUBMIT_MS = 2500;
 
@@ -33,6 +10,23 @@ export interface ManualCaptureOptions {
   silentFallback?: boolean;
 }
 
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = String(reader.result || '');
+      const commaIdx = res.indexOf(',');
+      resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error('Failed reading recorded audio'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * 100% Silent Voice Capture Engine powered by MediaRecorder + Adaptive Web Audio VAD + Gemini Transcribe 1.
+ * Avoids Android/mobile Web Speech API entirely so the OS never plays loud start or stop/receipt chimes.
+ */
 export function useVoiceEngine(options: {
   volume: number;
   speechPauseMs?: number;
@@ -45,10 +39,11 @@ export function useVoiceEngine(options: {
     volume,
     speechPauseMs = SPEECH_PAUSE_SUBMIT_MS,
     speechLanguage = 'en-US',
-    voiceReplies = true,
+    voiceReplies: _voiceReplies = false,
     onFinalUtterance,
     onMicUnavailableFallback,
   } = options;
+  void _voiceReplies;
 
   const [isCapturingCommand, setIsCapturingCommand] = useState(false);
   const [isAmbientCapture, setIsAmbientCapture] = useState(false);
@@ -58,7 +53,7 @@ export function useVoiceEngine(options: {
   const [pauseCountdownKey, setPauseCountdownKey] = useState(0);
   const [ambientWindowKey, setAmbientWindowKey] = useState(0);
 
-  // Store callbacks & dynamic voice settings in refs so parent re-renders NEVER tear down microphone streams
+  // Store callbacks & dynamic settings in refs so parent re-renders never tear down mic streams
   const onFinalRef = useRef(onFinalUtterance);
   const onFallbackRef = useRef(onMicUnavailableFallback);
   const speechPauseMsRef = useRef(speechPauseMs);
@@ -68,24 +63,28 @@ export function useVoiceEngine(options: {
   speechPauseMsRef.current = speechPauseMs;
   speechLanguageRef.current = speechLanguage;
 
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const vadIntervalRef = useRef<number | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
-  const silenceTimerRef = useRef<number | null>(null);
   const noSpeechTimerRef = useRef<number | null>(null);
   const maxRecordTimerRef = useRef<number | null>(null);
+  const transcribeAbortRef = useRef<AbortController | null>(null);
+
+  const sessionIdRef = useRef(0);
   const silentFallbackRef = useRef(false);
+  const isAmbientSessionRef = useRef(false);
   const editingLockedRef = useRef(false);
+  const discardSessionRef = useRef(false);
+  const speechDetectedRef = useRef(false);
   const latestTranscriptRef = useRef('');
   const submittedForSessionRef = useRef(false);
   const lastMicReleaseTimeRef = useRef(0);
+  const interimInFlightRef = useRef(false);
+  const lastInterimAtRef = useRef(0);
 
-  const clearTimers = useCallback(() => {
-    if (silenceTimerRef.current) {
-      window.clearTimeout(silenceTimerRef.current);
-      silenceTimerRef.current = null;
-    }
+  const clearTimersAndVad = useCallback(() => {
     if (noSpeechTimerRef.current) {
       window.clearTimeout(noSpeechTimerRef.current);
       noSpeechTimerRef.current = null;
@@ -94,8 +93,25 @@ export function useVoiceEngine(options: {
       window.clearTimeout(maxRecordTimerRef.current);
       maxRecordTimerRef.current = null;
     }
+    if (vadIntervalRef.current) {
+      window.clearInterval(vadIntervalRef.current);
+      vadIntervalRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      const ctx = audioCtxRef.current;
+      audioCtxRef.current = null;
+      void ctx.close().catch(() => {});
+    }
     setPauseCountdownKey(0);
     setAmbientWindowKey(0);
+  }, []);
+
+  const abortTranscription = useCallback(() => {
+    if (transcribeAbortRef.current) {
+      transcribeAbortRef.current.abort();
+      transcribeAbortRef.current = null;
+    }
+    interimInFlightRef.current = false;
   }, []);
 
   const releaseMediaStream = useCallback(() => {
@@ -123,168 +139,49 @@ export function useVoiceEngine(options: {
     setIsUsingRecorderFallback(false);
   }, []);
 
-  const releaseSpeechRecognition = useCallback(() => {
-    if (recognitionRef.current) {
-      const rec = recognitionRef.current;
-      recognitionRef.current = null;
-      rec.onresult = null;
-      rec.onerror = null;
-      rec.onend = null;
-      try {
-        rec.stop();
-      } catch {
-        // Ignore stop race
-      }
-      lastMicReleaseTimeRef.current = Date.now();
-    }
-  }, []);
-
   const stopAllCapture = useCallback(() => {
-    clearTimers();
-    releaseSpeechRecognition();
+    discardSessionRef.current = true;
+    abortTranscription();
+    clearTimersAndVad();
     releaseMediaStream();
     setIsCapturingCommand(false);
     setIsAmbientCapture(false);
-  }, [clearTimers, releaseMediaStream, releaseSpeechRecognition]);
+    setIsTranscribingAudio(false);
+  }, [abortTranscription, clearTimersAndVad, releaseMediaStream]);
 
-  /**
-   * Fallback Audio Recorder -> Server-side Gemini Transcribe 1 (/api/os/transcribe)
-   * Used only when browser Web Speech API is unavailable or blocked by a browser network service error.
-   * Routes zero audio to speakers/headphones so headphone drivers never click or feedback.
-   */
-  const startRecorderFallback = useCallback(
-    async (maxDurationMs = 7000) => {
-      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-        stopAllCapture();
-        if (!silentFallbackRef.current) onFallbackRef.current();
-        return;
-      }
-
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
-        mediaStreamRef.current = stream;
-        audioChunksRef.current = [];
-
-        const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-          ? 'audio/webm;codecs=opus'
-          : MediaRecorder.isTypeSupported('audio/mp4')
-            ? 'audio/mp4'
-            : '';
-
-        const recorder = preferredMime
-          ? new MediaRecorder(stream, { mimeType: preferredMime })
-          : new MediaRecorder(stream);
-        mediaRecorderRef.current = recorder;
-        setIsUsingRecorderFallback(true);
-        setIsCapturingCommand(true);
-
-        recorder.ondataavailable = (ev: BlobEvent) => {
-          if (ev.data && ev.data.size > 0) {
-            audioChunksRef.current.push(ev.data);
-          }
-        };
-
-        recorder.onstop = async () => {
-          const mimeType = recorder.mimeType || 'audio/webm';
-          const chunks = [...audioChunksRef.current];
-          audioChunksRef.current = [];
-          releaseMediaStream();
-          setIsCapturingCommand(false);
-
-          if (editingLockedRef.current || chunks.length === 0) {
-            setIsAmbientCapture(false);
-            return;
-          }
-          const blob = new Blob(chunks, { type: mimeType });
-          if (blob.size < 400) {
-            setIsAmbientCapture(false);
-            return;
-          }
-
-          setIsTranscribingAudio(true);
-          try {
-            const base64Audio = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onloadend = () => {
-                const res = String(reader.result || '');
-                const commaIdx = res.indexOf(',');
-                resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
-              };
-              reader.onerror = () => reject(new Error('Failed reading recorded audio'));
-              reader.readAsDataURL(blob);
-            });
-
-            const response = await fetch('/api/os/transcribe', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ audioBase64: base64Audio, mimeType: mimeType.split(';')[0] }),
-            });
-
-            if (!response.ok) throw new Error('Transcription endpoint failed');
-            const data = (await response.json()) as { transcript?: string };
-            const cleaned = (data.transcript || '').replace(WAKE_WORD_REGEX, '').trim();
-            if (cleaned && !editingLockedRef.current) {
-              setLiveTranscript(cleaned);
-              submittedForSessionRef.current = true;
-              setIsAmbientCapture(false);
-              onFinalRef.current(cleaned);
-            } else if (!editingLockedRef.current) {
-              setIsAmbientCapture(false);
-              if (!silentFallbackRef.current) onFallbackRef.current();
-            }
-          } catch {
-            setIsAmbientCapture(false);
-            if (!editingLockedRef.current && !silentFallbackRef.current) {
-              onFallbackRef.current();
-            }
-          } finally {
-            setIsTranscribingAudio(false);
-          }
-        };
-
-        recorder.start();
-        maxRecordTimerRef.current = window.setTimeout(() => {
-          if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-            mediaRecorderRef.current.stop();
-          }
-        }, maxDurationMs);
-      } catch {
-        stopAllCapture();
-        if (!silentFallbackRef.current) onFallbackRef.current();
-      }
+  const requestTranscription = useCallback(
+    async (blob: Blob, mimeType: string, signal?: AbortSignal): Promise<string> => {
+      const base64Audio = await blobToBase64(blob);
+      const response = await fetch('/api/os/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          audioBase64: base64Audio,
+          mimeType: mimeType.split(';')[0] || 'audio/webm',
+        }),
+      });
+      if (!response.ok) throw new Error('Transcription endpoint failed');
+      const data = (await response.json()) as { transcript?: string };
+      return (data.transcript || '').replace(WAKE_WORD_REGEX, '').trim();
     },
-    [releaseMediaStream, stopAllCapture]
+    []
   );
-
-  const finishRecorderCaptureNow = useCallback(() => {
-    clearTimers();
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-      try {
-        mediaRecorderRef.current.stop();
-      } catch {
-        stopAllCapture();
-      }
-    }
-  }, [clearTimers, stopAllCapture]);
 
   /**
    * Smoothly resets the 3-second ambient silence countdown without tearing down the mic stream.
    */
   const extendAmbientWindow = useCallback(
     (windowMs = 3000) => {
-      if (!isCapturingCommand || latestTranscriptRef.current.trim().length > 0) return;
+      if (!isCapturingCommand || speechDetectedRef.current || latestTranscriptRef.current.trim().length > 0) {
+        return;
+      }
       if (noSpeechTimerRef.current) {
         window.clearTimeout(noSpeechTimerRef.current);
       }
       setAmbientWindowKey((k) => k + 1);
       noSpeechTimerRef.current = window.setTimeout(() => {
-        if (!latestTranscriptRef.current.trim() && !submittedForSessionRef.current && !editingLockedRef.current) {
+        if (!speechDetectedRef.current && !submittedForSessionRef.current && !editingLockedRef.current) {
           stopAllCapture();
         }
       }, windowMs);
@@ -292,10 +189,24 @@ export function useVoiceEngine(options: {
     [isCapturingCommand, stopAllCapture]
   );
 
+  const finishRecorderCaptureNow = useCallback(() => {
+    clearTimersAndVad();
+    speechDetectedRef.current = true;
+    discardSessionRef.current = false;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        stopAllCapture();
+      }
+    }
+  }, [clearTimersAndVad, stopAllCapture]);
+
   /**
-   * Starts a single clean voice capture session directly from the user's tap.
-   * When `ambientWindowMs` is specified (e.g. 3000ms), closes silently if no voice arrives in 3s,
-   * and stays seamlessly open once speech starts until the natural 2.5s post-speech pause completes.
+   * Starts a completely silent voice capture session (zero OS beeps or chimes on start or receipt).
+   * - Uses getUserMedia + MediaRecorder + zero-output AnalyserNode VAD + Gemini Transcribe 1.
+   * - When `ambientWindowMs` is provided (e.g. 3000ms), silently closes if no voice arrives in 3s.
+   * - Once speech starts, streams discrete interim transcripts and auto-submits cleanly on natural pause.
    */
   const startManualCapture = useCallback(
     (captureOptions?: ManualCaptureOptions) => {
@@ -303,158 +214,305 @@ export function useVoiceEngine(options: {
       const silentFallback = Boolean(captureOptions?.silentFallback);
 
       stopAllCapture();
+
+      const mySessionId = ++sessionIdRef.current;
       silentFallbackRef.current = silentFallback;
+      isAmbientSessionRef.current = Boolean(ambientWindowMs);
       editingLockedRef.current = false;
+      discardSessionRef.current = false;
+      speechDetectedRef.current = false;
       submittedForSessionRef.current = false;
       latestTranscriptRef.current = '';
+      interimInFlightRef.current = false;
+      lastInterimAtRef.current = 0;
       setLiveTranscript('');
       setIsAmbientCapture(Boolean(ambientWindowMs));
 
-      const Win = window as unknown as {
-        SpeechRecognition?: new () => SpeechRecognitionLike;
-        webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-      };
-      const SpeechRec = Win.SpeechRecognition || Win.webkitSpeechRecognition;
-
-      if (!SpeechRec) {
-        if (ambientWindowMs) {
-          setAmbientWindowKey((k) => k + 1);
-        }
-        void startRecorderFallback(ambientWindowMs || 7000);
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+        stopAllCapture();
+        if (!silentFallback) onFallbackRef.current();
         return;
       }
 
-      const rec = new SpeechRec();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = speechLanguageRef.current || 'en-US';
-      recognitionRef.current = rec;
+      const startSilentPipeline = async () => {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
 
-      rec.onresult = (event: SpeechRecognitionEventLike) => {
-        if (editingLockedRef.current || submittedForSessionRef.current) return;
-
-        // Accumulate all segments from index 0 so earlier words are never dropped mid-sentence
-        let fullText = '';
-        for (let i = 0; i < event.results.length; i++) {
-          fullText += event.results[i][0].transcript;
-        }
-
-        const trimmed = fullText.trim();
-        if (!trimmed) return;
-        const cleaned = trimmed.replace(WAKE_WORD_REGEX, '').trim() || trimmed;
-
-        // Speech detected -> cancel the 3-second idle window so the full command is never cut off
-        if (noSpeechTimerRef.current) {
-          window.clearTimeout(noSpeechTimerRef.current);
-          noSpeechTimerRef.current = null;
-          setAmbientWindowKey(0);
-        }
-
-        latestTranscriptRef.current = cleaned;
-        setLiveTranscript(cleaned);
-
-        // A pause of 2.5 seconds after speech signals the action is complete;
-        // tapping the live transcript cancels this timer and opens the keyboard for correction.
-        if (silenceTimerRef.current) {
-          window.clearTimeout(silenceTimerRef.current);
-        }
-        setPauseCountdownKey((k) => k + 1);
-        silenceTimerRef.current = window.setTimeout(() => {
-          if (!editingLockedRef.current && !submittedForSessionRef.current && latestTranscriptRef.current.length > 1) {
-            submittedForSessionRef.current = true;
-            const finalCommand = latestTranscriptRef.current;
-            stopAllCapture();
-            onFinalRef.current(finalCommand);
+          if (mySessionId !== sessionIdRef.current || editingLockedRef.current) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
           }
-        }, speechPauseMsRef.current);
-      };
 
-      rec.onerror = (ev: { error: string }) => {
-        if (editingLockedRef.current || submittedForSessionRef.current) return;
+          mediaStreamRef.current = stream;
+          audioChunksRef.current = [];
 
-        if (ev.error === 'no-speech' || ev.error === 'aborted') {
-          stopAllCapture();
-          return;
-        }
+          const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+            ? 'audio/webm;codecs=opus'
+            : MediaRecorder.isTypeSupported('audio/mp4')
+              ? 'audio/mp4'
+              : '';
 
-        // Browser blocked Web Speech cloud service (e.g. Brave/Chromium/iframe), try MediaRecorder -> Gemini Transcribe 1
-        if (ev.error === 'network' || ev.error === 'service-not-allowed') {
-          releaseSpeechRecognition();
-          if (noSpeechTimerRef.current) {
-            window.clearTimeout(noSpeechTimerRef.current);
-            noSpeechTimerRef.current = null;
-          }
-          void startRecorderFallback(ambientWindowMs || 7000);
-          return;
-        }
+          const recorder = preferredMime
+            ? new MediaRecorder(stream, { mimeType: preferredMime })
+            : new MediaRecorder(stream);
+          mediaRecorderRef.current = recorder;
 
-        // Microphone permission explicitly denied
-        stopAllCapture();
-        editingLockedRef.current = true;
-        if (!silentFallbackRef.current) {
-          onFallbackRef.current();
-        }
-      };
+          const activeMime = recorder.mimeType || preferredMime || 'audio/webm';
+          setIsCapturingCommand(true);
+          setIsUsingRecorderFallback(false);
 
-      rec.onend = () => {
-        // Do NOT auto-restart rec.start() in a loop (prevents headphone driver pops/clicks)
-        recognitionRef.current = null;
-        lastMicReleaseTimeRef.current = Date.now();
-        setIsCapturingCommand(false);
+          recorder.ondataavailable = (ev: BlobEvent) => {
+            if (ev.data && ev.data.size > 0) {
+              audioChunksRef.current.push(ev.data);
+            }
+          };
 
-        if (noSpeechTimerRef.current) {
-          window.clearTimeout(noSpeechTimerRef.current);
-          noSpeechTimerRef.current = null;
-          setAmbientWindowKey(0);
-        }
+          recorder.onstop = async () => {
+            const chunks = [...audioChunksRef.current];
+            audioChunksRef.current = [];
+            clearTimersAndVad();
+            releaseMediaStream();
+            setIsCapturingCommand(false);
 
-        if (!latestTranscriptRef.current.trim()) {
-          setIsAmbientCapture(false);
-          return;
-        }
-
-        // If recognition ends early while we have a transcript, preserve the 2.5s pause window
-        // so the user always has time to read the live transcription and tap to correct if needed.
-        if (
-          !editingLockedRef.current &&
-          !submittedForSessionRef.current &&
-          latestTranscriptRef.current.trim().length > 1 &&
-          !silenceTimerRef.current
-        ) {
-          setPauseCountdownKey((k) => k + 1);
-          silenceTimerRef.current = window.setTimeout(() => {
             if (
-              !editingLockedRef.current &&
-              !submittedForSessionRef.current &&
-              latestTranscriptRef.current.trim().length > 1
+              mySessionId !== sessionIdRef.current ||
+              editingLockedRef.current ||
+              discardSessionRef.current ||
+              chunks.length === 0
             ) {
-              submittedForSessionRef.current = true;
-              const finalCommand = latestTranscriptRef.current.trim();
-              clearTimers();
               setIsAmbientCapture(false);
-              onFinalRef.current(finalCommand);
+              return;
             }
-          }, speechPauseMsRef.current);
+
+            // In ambient 3-second mode, if no speech was detected, exit silently with zero network call
+            if (isAmbientSessionRef.current && !speechDetectedRef.current) {
+              setIsAmbientCapture(false);
+              return;
+            }
+
+            const blob = new Blob(chunks, { type: activeMime });
+            if (blob.size < 450) {
+              setIsAmbientCapture(false);
+              return;
+            }
+
+            const controller = new AbortController();
+            transcribeAbortRef.current = controller;
+            setIsTranscribingAudio(true);
+
+            try {
+              const cleaned = await requestTranscription(blob, activeMime, controller.signal);
+              if (mySessionId !== sessionIdRef.current || editingLockedRef.current) {
+                return;
+              }
+              if (cleaned) {
+                latestTranscriptRef.current = cleaned;
+                setLiveTranscript(cleaned);
+                submittedForSessionRef.current = true;
+                setIsAmbientCapture(false);
+                onFinalRef.current(cleaned);
+              } else {
+                setIsAmbientCapture(false);
+                if (!silentFallbackRef.current) onFallbackRef.current();
+              }
+            } catch {
+              if (mySessionId === sessionIdRef.current) {
+                setIsAmbientCapture(false);
+                if (!editingLockedRef.current && !silentFallbackRef.current) {
+                  onFallbackRef.current();
+                }
+              }
+            } finally {
+              if (transcribeAbortRef.current === controller) {
+                transcribeAbortRef.current = null;
+              }
+              if (mySessionId === sessionIdRef.current) {
+                setIsTranscribingAudio(false);
+              }
+            }
+          };
+
+          // Collect 250ms timeslices for smooth live interim previews
+          recorder.start(250);
+
+          if (ambientWindowMs && ambientWindowMs > 0) {
+            setAmbientWindowKey((k) => k + 1);
+            noSpeechTimerRef.current = window.setTimeout(() => {
+              if (
+                mySessionId === sessionIdRef.current &&
+                !speechDetectedRef.current &&
+                !submittedForSessionRef.current &&
+                !editingLockedRef.current
+              ) {
+                stopAllCapture();
+              }
+            }, ambientWindowMs);
+          }
+
+          // Safety ceiling so microphone never stays open indefinitely
+          maxRecordTimerRef.current = window.setTimeout(() => {
+            if (
+              mySessionId === sessionIdRef.current &&
+              mediaRecorderRef.current &&
+              mediaRecorderRef.current.state === 'recording'
+            ) {
+              if (!speechDetectedRef.current && isAmbientSessionRef.current) {
+                stopAllCapture();
+              } else {
+                mediaRecorderRef.current.stop();
+              }
+            }
+          }, 14000);
+
+          // Set up silent zero-output Web Audio AnalyserNode for adaptive Voice Activity Detection
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+
+          if (AudioCtx) {
+            try {
+              const ctx = new AudioCtx();
+              audioCtxRef.current = ctx;
+              if (ctx.state === 'suspended') {
+                void ctx.resume().catch(() => {});
+              }
+              const source = ctx.createMediaStreamSource(stream);
+              const analyser = ctx.createAnalyser();
+              analyser.fftSize = 512;
+              // Connect ONLY to analyser (never to ctx.destination) -> 0 dB speaker output, zero chimes/clicks
+              source.connect(analyser);
+
+              const samples = new Uint8Array(analyser.fftSize);
+              let calibrationCount = 0;
+              let baselineSum = 0;
+              let baselineRms = 0.01;
+              let consecutiveSpeechFrames = 0;
+              let speechStartAt = 0;
+              let lastVoiceAt = 0;
+              let pauseNotified = false;
+
+              const postSpeechPauseMs = Math.min(
+                Math.max(speechPauseMsRef.current - 1100, 950),
+                1600
+              );
+
+              vadIntervalRef.current = window.setInterval(() => {
+                if (mySessionId !== sessionIdRef.current || editingLockedRef.current) return;
+                if (ctx.state !== 'running') return;
+
+                analyser.getByteTimeDomainData(samples);
+                let sumSq = 0;
+                for (let i = 0; i < samples.length; i++) {
+                  const normalized = (samples[i] - 128) / 128;
+                  sumSq += normalized * normalized;
+                }
+                const rms = Math.sqrt(sumSq / samples.length);
+
+                if (calibrationCount < 3) {
+                  calibrationCount += 1;
+                  baselineSum += rms;
+                  baselineRms = Math.min(0.03, Math.max(0.004, baselineSum / calibrationCount));
+                  return;
+                }
+
+                const speechThreshold = Math.max(0.018, Math.min(0.055, baselineRms * 2.2 + 0.012));
+                const now = Date.now();
+
+                if (rms >= speechThreshold) {
+                  consecutiveSpeechFrames += 1;
+                  lastVoiceAt = now;
+                  if (pauseNotified) {
+                    pauseNotified = false;
+                    setPauseCountdownKey(0);
+                  }
+
+                  if (!speechDetectedRef.current && consecutiveSpeechFrames >= 2) {
+                    speechDetectedRef.current = true;
+                    speechStartAt = now;
+                    // Speech started -> cancel the 3-second ambient idle dismiss timer
+                    if (noSpeechTimerRef.current) {
+                      window.clearTimeout(noSpeechTimerRef.current);
+                      noSpeechTimerRef.current = null;
+                      setAmbientWindowKey(0);
+                    }
+                  }
+                } else {
+                  consecutiveSpeechFrames = 0;
+                  if (!speechDetectedRef.current) {
+                    // Gently adapt noise floor while quiet
+                    baselineRms = baselineRms * 0.92 + Math.min(0.03, rms) * 0.08;
+                  }
+                }
+
+                // Trigger non-blocking discrete live interim transcript while speaking
+                if (
+                  speechDetectedRef.current &&
+                  !interimInFlightRef.current &&
+                  now - speechStartAt >= 1100 &&
+                  now - lastInterimAtRef.current >= 1500 &&
+                  audioChunksRef.current.length >= 3
+                ) {
+                  const snapBlob = new Blob([...audioChunksRef.current], { type: activeMime });
+                  if (snapBlob.size >= 1200) {
+                    interimInFlightRef.current = true;
+                    lastInterimAtRef.current = now;
+                    void requestTranscription(snapBlob, activeMime)
+                      .then((partial) => {
+                        if (
+                          mySessionId === sessionIdRef.current &&
+                          !editingLockedRef.current &&
+                          !submittedForSessionRef.current &&
+                          partial
+                        ) {
+                          latestTranscriptRef.current = partial;
+                          setLiveTranscript(partial);
+                        }
+                      })
+                      .catch(() => {})
+                      .finally(() => {
+                        interimInFlightRef.current = false;
+                      });
+                  }
+                }
+
+                // Detect natural end-of-speech pause -> silently stop recorder and execute
+                if (speechDetectedRef.current && lastVoiceAt > 0) {
+                  const silentFor = now - lastVoiceAt;
+                  if (silentFor >= 350 && !pauseNotified) {
+                    pauseNotified = true;
+                    setPauseCountdownKey((k) => k + 1);
+                  }
+                  if (silentFor >= postSpeechPauseMs) {
+                    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+                      mediaRecorderRef.current.stop();
+                    }
+                  }
+                }
+              }, 60);
+            } catch {
+              // If Web Audio analyser fails, allow manual Done button in full view
+              setIsUsingRecorderFallback(true);
+            }
+          } else {
+            setIsUsingRecorderFallback(true);
+          }
+        } catch {
+          if (mySessionId === sessionIdRef.current) {
+            stopAllCapture();
+            if (!silentFallbackRef.current) onFallbackRef.current();
+          }
         }
       };
 
-      try {
-        rec.start();
-        setIsCapturingCommand(true);
-        if (ambientWindowMs && ambientWindowMs > 0) {
-          setAmbientWindowKey((k) => k + 1);
-          noSpeechTimerRef.current = window.setTimeout(() => {
-            if (!latestTranscriptRef.current.trim() && !submittedForSessionRef.current && !editingLockedRef.current) {
-              stopAllCapture();
-            }
-          }, ambientWindowMs);
-        }
-      } catch {
-        releaseSpeechRecognition();
-        void startRecorderFallback(ambientWindowMs || 7000);
-      }
+      void startSilentPipeline();
     },
-    [clearTimers, releaseSpeechRecognition, startRecorderFallback, stopAllCapture]
+    [clearTimersAndVad, releaseMediaStream, requestTranscription, stopAllCapture]
   );
 
   const pauseForManualEdit = useCallback(() => {
@@ -470,26 +528,22 @@ export function useVoiceEngine(options: {
     setLiveTranscript('');
   }, [stopAllCapture]);
 
-  // Cleanup all audio resources on unmount
   useEffect(() => {
     return () => {
       stopAllCapture();
     };
   }, [stopAllCapture]);
 
+  // Explicit read-aloud helper (only invoked when user intentionally taps a Read Aloud speaker icon)
   const speakBrief = useCallback(
     async (text: string) => {
-      if (!text || volume <= 0 || !voiceReplies) return;
+      if (!text || volume <= 0) return;
 
-      // Ensure microphone hardware has fully released before playing output audio
-      // so Bluetooth headphones cleanly switch from HFP back to A2DP without static bursts
       const elapsedSinceMicRelease = Date.now() - lastMicReleaseTimeRef.current;
       if (elapsedSinceMicRelease < 240) {
         await new Promise((resolve) => setTimeout(resolve, 240 - elapsedSinceMicRelease));
       }
 
-      // Primary: server-side Gemini 3.8 Flash-Lite TTS (unary WAV) with fast timeout,
-      // falling back cleanly to browser Web Speech if unavailable or autoplay-blocked.
       try {
         const controller = new AbortController();
         const timeoutId = window.setTimeout(() => controller.abort(), 3800);
@@ -513,7 +567,7 @@ export function useVoiceEngine(options: {
           window.clearTimeout(timeoutId);
         }
       } catch {
-        // Fall through to local browser speech synthesis
+        // Fall through silently
       }
 
       if ('speechSynthesis' in window) {
@@ -529,7 +583,7 @@ export function useVoiceEngine(options: {
         }
       }
     },
-    [voiceReplies, volume]
+    [volume]
   );
 
   return {

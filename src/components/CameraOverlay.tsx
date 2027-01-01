@@ -205,11 +205,12 @@ async function resizeUploadedFileToFrame(file: File): Promise<{
 
 export const CameraOverlay: React.FC<CameraOverlayProps> = ({
   launchDirective,
-  speechLanguage,
+  speechLanguage: _speechLanguage,
   onTriggerHaptic,
   onSpeakText,
   onClose,
 }) => {
+  void _speechLanguage;
   const [mode, setMode] = useState<CameraLaunchMode>(launchDirective.mode);
   const [facingMode, setFacingMode] = useState<CameraFacingMode>(launchDirective.facingMode);
   const [targetLanguage, setTargetLanguage] = useState<string>(
@@ -252,7 +253,9 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
 
   const inFlightAnalysisRef = useRef<boolean>(false);
   const autoCaptureHandledRef = useRef<boolean>(false);
-  const speechRecRef = useRef<{ stop: () => void } | null>(null);
+  const questionRecorderRef = useRef<MediaRecorder | null>(null);
+  const questionStreamRef = useRef<MediaStream | null>(null);
+  const questionTimerRef = useRef<number | null>(null);
   const galleryBlobUrlsRef = useRef<string[]>([]);
 
   const stopCameraStream = useCallback(() => {
@@ -351,10 +354,23 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
     };
   }, [activeCapture, facingMode, mode, stopCameraStream]);
 
-  // Revoke recorded video blob URLs on unmount
+  // Clean up voice question recorder and recorded video blob URLs on unmount
   useEffect(() => {
     return () => {
-      speechRecRef.current?.stop();
+      if (questionTimerRef.current) {
+        window.clearTimeout(questionTimerRef.current);
+        questionTimerRef.current = null;
+      }
+      if (questionRecorderRef.current && questionRecorderRef.current.state !== 'inactive') {
+        try {
+          questionRecorderRef.current.onstop = null;
+          questionRecorderRef.current.stop();
+        } catch {
+          // Ignore teardown error
+        }
+      }
+      questionStreamRef.current?.getTracks().forEach((t) => t.stop());
+      questionStreamRef.current = null;
       galleryBlobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
     };
   }, []);
@@ -652,60 +668,116 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
     }
   };
 
-  const handleVoiceQuestion = () => {
-    if (isListeningQuestion) {
-      speechRecRef.current?.stop();
+  const stopVoiceQuestionCapture = useCallback(() => {
+    if (questionTimerRef.current) {
+      window.clearTimeout(questionTimerRef.current);
+      questionTimerRef.current = null;
+    }
+    if (questionRecorderRef.current && questionRecorderRef.current.state === 'recording') {
+      try {
+        questionRecorderRef.current.stop();
+      } catch {
+        setIsListeningQuestion(false);
+      }
+    } else {
+      questionStreamRef.current?.getTracks().forEach((t) => t.stop());
+      questionStreamRef.current = null;
       setIsListeningQuestion(false);
+    }
+  }, []);
+
+  // 100% silent voice question capture via MediaRecorder + Gemini Transcribe 1 (zero OS chimes)
+  const handleVoiceQuestion = useCallback(() => {
+    if (isListeningQuestion) {
+      stopVoiceQuestionCapture();
       return;
     }
-    const win = window as unknown as {
-      SpeechRecognition?: new () => {
-        lang: string;
-        interimResults: boolean;
-        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-      webkitSpeechRecognition?: new () => {
-        lang: string;
-        interimResults: boolean;
-        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-    };
-    const SR = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SR) return;
-
-    const rec = new SR();
-    rec.lang = speechLanguage;
-    rec.interimResults = false;
-    rec.onresult = (ev) => {
-      const spoken = ev.results?.[0]?.[0]?.transcript?.trim() || '';
-      if (spoken) {
-        setQuestionDraft(spoken);
-        if (activeCapture?.frames.length) {
-          void runVisionRequest('ask', activeCapture.frames, {
-            question: spoken,
-            previousAnswer: visionResult?.answer,
-          });
-        }
-      }
-    };
-    rec.onerror = () => setIsListeningQuestion(false);
-    rec.onend = () => setIsListeningQuestion(false);
-    speechRecRef.current = rec;
-    setIsListeningQuestion(true);
-    try {
-      rec.start();
-    } catch {
-      setIsListeningQuestion(false);
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      return;
     }
-  };
+
+    setIsListeningQuestion(true);
+
+    void navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then((stream) => {
+        questionStreamRef.current = stream;
+        const chunks: Blob[] = [];
+        const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : MediaRecorder.isTypeSupported('audio/mp4')
+            ? 'audio/mp4'
+            : '';
+
+        const recorder = preferredMime
+          ? new MediaRecorder(stream, { mimeType: preferredMime })
+          : new MediaRecorder(stream);
+        const activeMime = recorder.mimeType || preferredMime || 'audio/webm';
+        questionRecorderRef.current = recorder;
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+
+        recorder.onstop = async () => {
+          if (questionTimerRef.current) {
+            window.clearTimeout(questionTimerRef.current);
+            questionTimerRef.current = null;
+          }
+          questionRecorderRef.current = null;
+          questionStreamRef.current?.getTracks().forEach((t) => t.stop());
+          questionStreamRef.current = null;
+          setIsListeningQuestion(false);
+
+          const blob = new Blob(chunks, { type: activeMime });
+          if (blob.size < 450) return;
+
+          try {
+            const base64Audio = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                const res = String(reader.result || '');
+                const idx = res.indexOf(',');
+                resolve(idx >= 0 ? res.slice(idx + 1) : res);
+              };
+              reader.onerror = () => reject(new Error('Audio read failed'));
+              reader.readAsDataURL(blob);
+            });
+
+            const resp = await fetch('/api/os/transcribe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audioBase64: base64Audio,
+                mimeType: activeMime.split(';')[0] || 'audio/webm',
+              }),
+            });
+            if (!resp.ok) return;
+            const data = (await resp.json()) as { transcript?: string };
+            const spoken = (data.transcript || '').trim();
+            if (spoken) {
+              setQuestionDraft(spoken);
+              if (activeCapture?.frames.length) {
+                void runVisionRequest('ask', activeCapture.frames, {
+                  question: spoken,
+                  previousAnswer: visionResult?.answer,
+                });
+              }
+            }
+          } catch {
+            // Silently ignore transient transcription error
+          }
+        };
+
+        recorder.start(250);
+        questionTimerRef.current = window.setTimeout(() => {
+          stopVoiceQuestionCapture();
+        }, 6500);
+      })
+      .catch(() => {
+        setIsListeningQuestion(false);
+      });
+  }, [activeCapture, isListeningQuestion, runVisionRequest, stopVoiceQuestionCapture, visionResult?.answer]);
 
   const handleDownloadCapture = (item: CapturedMediaItem) => {
     const a = document.createElement('a');
@@ -751,11 +823,11 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
               <span>Camera</span>
             </button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => handleDownloadCapture(activeCapture)}
-                className="p-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] text-white/75 hover:text-white transition"
+                className="p-1.5 text-white/60 hover:text-white transition"
                 aria-label="Save capture"
                 title="Save to device"
               >
@@ -764,7 +836,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="p-2 text-white/50 hover:text-white transition"
+                className="p-1.5 text-white/50 hover:text-white transition"
                 aria-label="Close camera"
               >
                 <X className="w-5 h-5" />
@@ -773,9 +845,9 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
           </div>
 
           {/* Scrollable Captured Media + Vision Intelligence */}
-          <div className="flex-1 overflow-y-auto no-scrollbar px-5 pb-6 space-y-4">
-            {/* Preview Media */}
-            <div className="relative rounded-3xl overflow-hidden bg-black ring-1 ring-white/10 max-h-[42vh] flex items-center justify-center">
+          <div className="flex-1 overflow-y-auto no-scrollbar px-5 pb-8 space-y-5">
+            {/* Boundaryless Preview Media */}
+            <div className="relative overflow-hidden max-h-[42vh] flex items-center justify-center">
               {activeCapture.kind === 'video' ? (
                 <video
                   src={activeCapture.previewUrl}
@@ -783,25 +855,25 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                   playsInline
                   autoPlay
                   loop
-                  className="w-full max-h-[42vh] object-contain"
+                  className="w-full max-h-[42vh] object-contain rounded-xl"
                 />
               ) : (
                 <img
                   src={activeCapture.previewUrl}
                   alt="Captured scene"
-                  className="w-full max-h-[42vh] object-contain"
+                  className="w-full max-h-[42vh] object-contain rounded-xl"
                 />
               )}
               {activeCapture.kind === 'video' && activeCapture.durationSec && (
-                <span className="absolute top-3 left-3 px-2.5 py-0.5 rounded-full bg-black/65 backdrop-blur-md text-[10px] font-light tracking-wider text-white/90">
+                <span className="absolute top-2.5 left-3 text-[10px] font-light tracking-wider text-white/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
                   Video · {formatTimer(activeCapture.durationSec)} · {activeCapture.frames.length} keyframes
                 </span>
               )}
             </div>
 
-            {/* Session Gallery Strip */}
+            {/* Session Gallery Strip — Thumbnails Only */}
             {gallery.length > 1 && (
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+              <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-0.5">
                 {gallery.map((g) => (
                   <button
                     key={g.id}
@@ -811,10 +883,10 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                       setVisionResult(null);
                       setVisionError('');
                     }}
-                    className={`relative w-12 h-12 rounded-xl overflow-hidden shrink-0 ring-1 transition ${
+                    className={`relative w-12 h-12 rounded-lg overflow-hidden shrink-0 transition ${
                       g.id === activeCapture.id
-                        ? 'ring-white scale-105'
-                        : 'ring-white/15 opacity-60 hover:opacity-100'
+                        ? 'opacity-100 scale-105'
+                        : 'opacity-45 hover:opacity-85'
                     }`}
                   >
                     {g.thumbUrl ? (
@@ -825,8 +897,8 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                       </div>
                     )}
                     {g.kind === 'video' && (
-                      <span className="absolute bottom-0.5 right-0.5 w-3.5 h-3.5 rounded-full bg-black/75 flex items-center justify-center">
-                        <Video className="w-2 h-2 text-white" />
+                      <span className="absolute bottom-1 right-1 drop-shadow">
+                        <Video className="w-2.5 h-2.5 text-white" />
                       </span>
                     )}
                   </button>
@@ -834,17 +906,17 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
               </div>
             )}
 
-            {/* Quick Multimodal Intelligence Actions */}
-            <div className="space-y-2.5">
+            {/* Quick Multimodal Intelligence Actions — Boundaryless */}
+            <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] tracking-widest uppercase text-white/40">
+                <span className="text-[10px] tracking-widest uppercase text-white/35">
                   Vision Actions
                 </span>
                 <select
                   aria-label="Translation target language"
                   value={targetLanguage}
                   onChange={(e) => setTargetLanguage(e.target.value)}
-                  className="bg-white/[0.06] text-[11px] font-light text-white/80 rounded-lg px-2 py-1 outline-none"
+                  className="bg-transparent border-0 text-[11px] font-light text-white/70 hover:text-white outline-none cursor-pointer"
                 >
                   {TARGET_LANGUAGES.map((lang) => (
                     <option key={lang} value={lang} className="bg-[#0b0e18] text-white">
@@ -854,7 +926,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                 </select>
               </div>
 
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                 {(
                   [
                     { id: 'describe', label: 'Describe', icon: Eye },
@@ -869,10 +941,10 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                     type="button"
                     disabled={isAnalyzing || activeCapture.frames.length === 0}
                     onClick={() => void runVisionRequest(id, activeCapture.frames)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-light transition disabled:opacity-45 ${
+                    className={`inline-flex items-center gap-1.5 py-1 text-xs font-light transition disabled:opacity-35 ${
                       visionResult?.mode === id
-                        ? 'bg-white text-[#0b0e18]'
-                        : 'bg-white/[0.07] hover:bg-white/[0.15] text-white/85'
+                        ? 'text-white underline underline-offset-4 decoration-white/60'
+                        : 'text-white/55 hover:text-white'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -882,76 +954,72 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
               </div>
             </div>
 
-            {/* Ask About Captured Scene Input (Text or Voice) */}
-            <div className="relative flex items-center gap-2">
-              <div className="relative flex-1">
-                <input
-                  type="text"
-                  value={questionDraft}
-                  onChange={(e) => setQuestionDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && questionDraft.trim() && activeCapture.frames.length) {
-                      void runVisionRequest('ask', activeCapture.frames, {
-                        question: questionDraft.trim(),
-                        previousAnswer: visionResult?.answer,
-                      });
-                    }
-                  }}
-                  placeholder={
-                    activeCapture.kind === 'video'
-                      ? 'Ask anything about this video...'
-                      : 'Ask anything about this scene...'
+            {/* Cursor-Only Transparent Scene Question Input (No Bounding Box) */}
+            <div className="flex items-center gap-3 pt-1">
+              <input
+                type="text"
+                value={questionDraft}
+                onChange={(e) => setQuestionDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && questionDraft.trim() && activeCapture.frames.length) {
+                    void runVisionRequest('ask', activeCapture.frames, {
+                      question: questionDraft.trim(),
+                      previousAnswer: visionResult?.answer,
+                    });
                   }
-                  className="w-full pl-4 pr-20 py-3 rounded-2xl bg-white/[0.06] text-sm font-light text-white placeholder:text-white/35 outline-none focus:ring-1 focus:ring-white/25"
-                />
-                <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={handleVoiceQuestion}
-                    aria-label={isListeningQuestion ? 'Stop voice question' : 'Ask with voice'}
-                    className={`w-8 h-8 rounded-full flex items-center justify-center transition ${
-                      isListeningQuestion
-                        ? 'bg-rose-400/25 text-rose-200 animate-pulse'
-                        : 'text-white/50 hover:text-white hover:bg-white/10'
-                    }`}
-                  >
-                    {isListeningQuestion ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!questionDraft.trim() || isAnalyzing || activeCapture.frames.length === 0}
-                    onClick={() =>
-                      void runVisionRequest('ask', activeCapture.frames, {
-                        question: questionDraft.trim(),
-                        previousAnswer: visionResult?.answer,
-                      })
-                    }
-                    aria-label="Ask about scene"
-                    className="w-8 h-8 rounded-full bg-white text-[#0b0e18] hover:bg-white/90 disabled:bg-white/15 disabled:text-white/35 flex items-center justify-center transition"
-                  >
-                    <ArrowUp className="w-4 h-4 stroke-[2.25]" />
-                  </button>
-                </div>
-              </div>
+                }}
+                placeholder={
+                  activeCapture.kind === 'video'
+                    ? 'Ask anything about this video...'
+                    : 'Ask anything about this scene...'
+                }
+                className="flex-1 bg-transparent border-0 ring-0 outline-none focus:ring-0 focus:outline-none caret-white text-base font-light text-white placeholder:text-white/30 py-1.5"
+              />
+              <button
+                type="button"
+                onClick={handleVoiceQuestion}
+                aria-label={isListeningQuestion ? 'Stop voice question' : 'Ask with voice'}
+                className={`p-1.5 transition ${
+                  isListeningQuestion
+                    ? 'text-rose-300 animate-pulse'
+                    : 'text-white/45 hover:text-white'
+                }`}
+              >
+                {isListeningQuestion ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                disabled={!questionDraft.trim() || isAnalyzing || activeCapture.frames.length === 0}
+                onClick={() =>
+                  void runVisionRequest('ask', activeCapture.frames, {
+                    question: questionDraft.trim(),
+                    previousAnswer: visionResult?.answer,
+                  })
+                }
+                aria-label="Ask about scene"
+                className="p-1.5 text-white/85 hover:text-white disabled:text-white/20 transition"
+              >
+                <ArrowUp className="w-4 h-4 stroke-[2]" />
+              </button>
             </div>
 
             {/* Loading / Error State */}
             {isAnalyzing && (
-              <div className="rounded-2xl bg-white/[0.04] px-4 py-4 text-xs font-light text-white/65 flex items-center gap-2.5 animate-pulse">
+              <div className="py-2 text-xs font-light text-white/60 flex items-center gap-2.5 animate-pulse">
                 <Sparkles className="w-4 h-4 text-sky-200/85" />
                 <span>Analyzing {activeCapture.kind === 'video' ? 'video keyframes' : 'captured scene'}...</span>
               </div>
             )}
 
             {visionError && (
-              <div className="rounded-2xl bg-rose-500/10 border border-rose-400/20 px-4 py-3 text-xs font-light text-rose-200">
+              <p className="py-1 text-xs font-light text-rose-300/90">
                 {visionError}
-              </div>
+              </p>
             )}
 
-            {/* Structured Vision Result Card */}
+            {/* Boundaryless Vision Result */}
             {visionResult && !isAnalyzing && (
-              <div className="rounded-3xl bg-white/[0.045] p-4 space-y-3.5 animate-fade-up">
+              <div className="space-y-4 pt-1 animate-fade-up">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-[10px] tracking-widest uppercase text-sky-200/75">
@@ -963,7 +1031,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                       <div className="text-sm font-normal text-white/95 mt-0.5">{visionResult.title}</div>
                     )}
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-2.5 shrink-0">
                     <button
                       type="button"
                       onClick={() =>
@@ -971,11 +1039,11 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                           visionResult.translatedText || visionResult.answer || visionResult.extractedText || ''
                         )
                       }
-                      className="p-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.15] text-white/70 hover:text-white transition"
+                      className="p-1 text-white/55 hover:text-white transition"
                       aria-label="Read aloud"
                       title="Read aloud"
                     >
-                      <Volume2 className="w-3.5 h-3.5" />
+                      <Volume2 className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
@@ -984,14 +1052,14 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                           visionResult.translatedText || visionResult.extractedText || visionResult.answer
                         )
                       }
-                      className="p-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.15] text-white/70 hover:text-white transition"
+                      className="p-1 text-white/55 hover:text-white transition"
                       aria-label="Copy text"
                       title="Copy result"
                     >
                       {copiedFlag ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-300" />
+                        <Check className="w-4 h-4 text-emerald-300" />
                       ) : (
-                        <Copy className="w-3.5 h-3.5" />
+                        <Copy className="w-4 h-4" />
                       )}
                     </button>
                   </div>
@@ -1002,43 +1070,40 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                 </p>
 
                 {visionResult.translatedText && (
-                  <div className="rounded-2xl bg-white/[0.04] p-3 space-y-1">
+                  <div className="space-y-1 pt-1">
                     <div className="text-[10px] tracking-widest uppercase text-white/40">
                       Translation ({visionResult.targetLanguage || targetLanguage})
                     </div>
-                    <p className="text-sm font-light text-white/95 whitespace-pre-line">
+                    <p className="text-sm font-light text-white/95 whitespace-pre-line leading-relaxed">
                       {visionResult.translatedText}
                     </p>
                   </div>
                 )}
 
                 {visionResult.translations && visionResult.translations.length > 0 && (
-                  <div className="space-y-1.5 pt-0.5">
+                  <div className="space-y-3 pt-1">
                     {visionResult.translations.map((pair, idx) => (
-                      <div
-                        key={idx}
-                        className="rounded-xl bg-white/[0.03] px-3 py-2 text-xs font-light space-y-0.5"
-                      >
+                      <div key={idx} className="text-xs font-light space-y-0.5">
                         <div className="text-white/45">{pair.original}</div>
-                        <div className="text-white/95">{pair.translated}</div>
+                        <div className="text-sm text-white/95">{pair.translated}</div>
                       </div>
                     ))}
                   </div>
                 )}
 
                 {visionResult.extractedText && visionResult.mode !== 'translate' && (
-                  <div className="rounded-2xl bg-black/35 p-3 space-y-1">
+                  <div className="space-y-1 pt-1">
                     <div className="text-[10px] tracking-widest uppercase text-white/40">
                       Extracted Text
                     </div>
-                    <p className="text-xs font-light text-white/80 whitespace-pre-wrap select-text">
+                    <p className="text-xs font-light text-white/80 whitespace-pre-wrap select-text leading-relaxed">
                       {visionResult.extractedText}
                     </p>
                   </div>
                 )}
 
                 {visionResult.detectedLinks && visionResult.detectedLinks.length > 0 && (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2 pt-1">
                     <div className="text-[10px] tracking-widest uppercase text-white/40">
                       Detected Links
                     </div>
@@ -1048,7 +1113,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                         href={url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] px-3 py-2 text-xs font-light text-sky-200 transition"
+                        className="flex items-center justify-between gap-2 py-1 text-xs font-light text-sky-200/85 hover:text-sky-100 transition"
                       >
                         <span className="truncate">{url}</span>
                         <ExternalLink className="w-3.5 h-3.5 shrink-0" />
@@ -1097,7 +1162,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-[#0b0e18] text-xs font-medium tracking-wide hover:bg-white/90 transition"
+                className="inline-flex items-center gap-2 py-2 text-xs font-normal tracking-wide text-white underline underline-offset-4 decoration-white/40 hover:decoration-white transition"
               >
                 <ImagePlus className="w-4 h-4" />
                 <span>Upload Photo to Analyze / Translate</span>
@@ -1105,20 +1170,20 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
             </div>
           )}
 
-          {/* Top Floating Controls */}
-          <div className="relative z-20 px-5 pt-6 pb-4 bg-gradient-to-b from-black/75 via-black/35 to-transparent space-y-3">
+          {/* Top Floating Controls — Boundaryless Over Dark Gradient Veil */}
+          <div className="relative z-20 px-5 pt-6 pb-5 bg-gradient-to-b from-black/80 via-black/40 to-transparent space-y-3">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-4">
                 <button
                   type="button"
                   onClick={() => {
                     onTriggerHaptic(10);
                     setFacingMode((prev) => (prev === 'environment' ? 'user' : 'environment'));
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/50 backdrop-blur-md text-xs font-light text-white/90 hover:bg-black/70 transition"
+                  className="inline-flex items-center gap-1.5 text-xs font-light text-white/90 hover:text-white transition drop-shadow"
                   aria-label="Switch main or selfie camera"
                 >
-                  <SwitchCamera className="w-3.5 h-3.5" />
+                  <SwitchCamera className="w-4 h-4" />
                   <span>{facingMode === 'user' ? 'Selfie' : 'Main'}</span>
                 </button>
 
@@ -1126,10 +1191,8 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                   <button
                     type="button"
                     onClick={() => setTimerEnabled((t) => !t)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full backdrop-blur-md text-xs font-light transition ${
-                      timerEnabled
-                        ? 'bg-white text-[#0b0e18]'
-                        : 'bg-black/50 text-white/75 hover:text-white'
+                    className={`inline-flex items-center gap-1 text-xs font-light transition drop-shadow ${
+                      timerEnabled ? 'text-white underline underline-offset-4' : 'text-white/65 hover:text-white'
                     }`}
                     aria-label="Toggle 3-second shutter timer"
                   >
@@ -1141,7 +1204,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() => setZoom((z) => (z === 1 ? 1.5 : z === 1.5 ? 2 : 1))}
-                  className="px-2.5 py-1.5 rounded-full bg-black/50 backdrop-blur-md text-xs font-light tabular-nums text-white/80 hover:text-white transition"
+                  className="text-xs font-light tabular-nums text-white/75 hover:text-white transition drop-shadow"
                   aria-label="Cycle camera zoom"
                 >
                   {zoom}x
@@ -1151,31 +1214,31 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="p-2 rounded-full bg-black/45 backdrop-blur-md text-white/80 hover:text-white transition"
+                className="p-1.5 text-white/75 hover:text-white transition drop-shadow"
                 aria-label="Close camera"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Recording Timer Pill */}
+            {/* Frameless Recording Timer */}
             {isRecording && (
               <div className="flex items-center justify-center">
-                <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-rose-600/85 backdrop-blur-md text-xs font-normal tabular-nums">
-                  <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                <div className="inline-flex items-center gap-2 text-xs font-normal tabular-nums text-rose-200 drop-shadow">
+                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
                   <span>{formatTimer(recordSeconds)}</span>
                 </div>
               </div>
             )}
 
-            {/* Live Translate Language & Auto-Scan Strip */}
+            {/* Live Translate Language & Auto-Scan Strip — Unboxed */}
             {mode === 'translate' && (
-              <div className="flex items-center justify-between gap-2 pt-1">
+              <div className="flex items-center justify-between gap-2 pt-0.5">
                 <select
                   aria-label="Target translation language"
                   value={targetLanguage}
                   onChange={(e) => setTargetLanguage(e.target.value)}
-                  className="bg-black/60 backdrop-blur-md border border-white/15 text-xs font-light text-white rounded-full px-3 py-1.5 outline-none"
+                  className="bg-transparent border-0 text-xs font-light text-white/90 outline-none cursor-pointer drop-shadow"
                 >
                   {TARGET_LANGUAGES.map((lang) => (
                     <option key={lang} value={lang} className="bg-[#0b0e18] text-white">
@@ -1186,10 +1249,10 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() => setLiveTranslateOn((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full backdrop-blur-md text-xs font-light transition ${
+                  className={`inline-flex items-center gap-1.5 text-xs font-light transition drop-shadow ${
                     liveTranslateOn
-                      ? 'bg-sky-300/25 border border-sky-200/45 text-sky-100'
-                      : 'bg-black/55 text-white/65 hover:text-white'
+                      ? 'text-sky-200'
+                      : 'text-white/55 hover:text-white'
                   }`}
                 >
                   <Radio className={`w-3.5 h-3.5 ${liveTranslateOn ? 'animate-pulse' : ''}`} />
@@ -1199,10 +1262,10 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
             )}
           </div>
 
-          {/* Center-Bottom Translucent Live Translation Overlay OR Lens Prompt */}
-          <div className="relative z-20 px-5 mt-auto space-y-3">
+          {/* Center-Bottom Frameless Live Translation Veil OR Cursor-Only Lens Prompt */}
+          <div className="relative z-20 mt-auto">
             {mode === 'translate' && (liveTranslation || isAnalyzing || visionError) && (
-              <div className="rounded-3xl bg-black/75 backdrop-blur-xl border border-white/12 p-4 space-y-2.5 max-h-56 overflow-y-auto no-scrollbar animate-fade-up">
+              <div className="bg-gradient-to-t from-black/85 via-black/65 to-transparent px-5 pt-6 pb-3 space-y-2.5 max-h-56 overflow-y-auto no-scrollbar animate-fade-up">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] tracking-widest uppercase text-sky-200/80">
                     {isAnalyzing
@@ -1212,29 +1275,29 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                         : `Live Translate → ${targetLanguage}`}
                   </span>
                   {liveTranslation && (
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-2.5">
                       <button
                         type="button"
                         onClick={() =>
                           void onSpeakText(liveTranslation.translatedText || liveTranslation.answer)
                         }
-                        className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white/80"
+                        className="p-1 text-white/70 hover:text-white transition"
                         aria-label="Speak translation"
                       >
-                        <Volume2 className="w-3.5 h-3.5" />
+                        <Volume2 className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
                         onClick={() =>
                           void handleCopyText(liveTranslation.translatedText || liveTranslation.answer)
                         }
-                        className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white/80"
+                        className="p-1 text-white/70 hover:text-white transition"
                         aria-label="Copy translation"
                       >
                         {copiedFlag ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-300" />
+                          <Check className="w-4 h-4 text-emerald-300" />
                         ) : (
-                          <Copy className="w-3.5 h-3.5" />
+                          <Copy className="w-4 h-4" />
                         )}
                       </button>
                     </div>
@@ -1244,10 +1307,10 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                 {visionError ? (
                   <p className="text-xs font-light text-rose-200">{visionError}</p>
                 ) : liveTranslation?.translations && liveTranslation.translations.length > 0 ? (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     {liveTranslation.translations.map((t, i) => (
                       <div key={i} className="text-xs font-light space-y-0.5">
-                        <div className="text-white/45">{t.original}</div>
+                        <div className="text-white/50">{t.original}</div>
                         <div className="text-white/95 text-sm">{t.translated}</div>
                       </div>
                     ))}
@@ -1263,7 +1326,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
             )}
 
             {mode === 'lens' && (
-              <div className="rounded-2xl bg-black/65 backdrop-blur-xl border border-white/12 px-3.5 py-2.5 flex items-center gap-2">
+              <div className="bg-gradient-to-t from-black/75 via-black/45 to-transparent px-5 pt-4 pb-2 flex items-center gap-3">
                 <input
                   type="text"
                   value={questionDraft}
@@ -1271,25 +1334,25 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') handleShutterPress();
                   }}
-                  placeholder="Optional question before snapping (e.g. What plant is this?)"
-                  className="flex-1 bg-transparent text-xs font-light text-white placeholder:text-white/45 outline-none"
+                  placeholder="Ask before snapping..."
+                  className="flex-1 bg-transparent border-0 ring-0 outline-none focus:ring-0 focus:outline-none caret-white text-sm font-light text-white placeholder:text-white/45"
                 />
                 <button
                   type="button"
                   onClick={handleVoiceQuestion}
-                  className={`p-1.5 rounded-full transition ${
-                    isListeningQuestion ? 'bg-rose-400/25 text-rose-200' : 'text-white/60 hover:text-white'
+                  className={`p-1.5 transition ${
+                    isListeningQuestion ? 'text-rose-300 animate-pulse' : 'text-white/60 hover:text-white'
                   }`}
                   aria-label="Speak question"
                 >
-                  <Mic className="w-3.5 h-3.5" />
+                  {isListeningQuestion ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                 </button>
               </div>
             )}
           </div>
 
           {/* Bottom Mode Selector + Shutter Bar */}
-          <div className="relative z-20 shrink-0 px-5 sm:px-6 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/90 via-black/60 to-transparent space-y-4 sm:space-y-5">
+          <div className="relative z-20 shrink-0 px-5 sm:px-6 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/90 via-black/65 to-transparent space-y-4 sm:space-y-5">
             {/* 4 Minimalist Camera Modes */}
             <div className="flex items-center justify-center gap-5">
               {(
@@ -1322,12 +1385,12 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
 
             {/* Bottom Controls: Gallery/Upload | Shutter | Lens Flip */}
             <div className="flex items-center justify-between">
-              {/* Left: Latest Capture Thumbnail OR Upload Image */}
+              {/* Left: Latest Capture Thumbnail OR Unboxed Upload Icon */}
               {gallery.length > 0 ? (
                 <button
                   type="button"
                   onClick={() => setActiveCapture(gallery[0])}
-                  className="w-12 h-12 rounded-2xl overflow-hidden ring-1 ring-white/30 hover:ring-white transition bg-white/10 shrink-0"
+                  className="w-12 h-12 rounded-xl overflow-hidden opacity-90 hover:opacity-100 transition shrink-0"
                   aria-label="Open latest capture"
                 >
                   {gallery[0].thumbUrl ? (
@@ -1340,7 +1403,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="w-12 h-12 rounded-2xl bg-white/[0.08] hover:bg-white/[0.16] flex items-center justify-center text-white/80 transition shrink-0"
+                  className="w-12 h-12 flex items-center justify-center text-white/75 hover:text-white transition shrink-0"
                   aria-label="Upload photo from device"
                   title="Upload photo"
                 >
@@ -1348,7 +1411,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                 </button>
               )}
 
-              {/* Center: Futuristic Shutter / Record / Live Translate Button */}
+              {/* Center: Shutter / Record / Live Translate Button */}
               <button
                 type="button"
                 onClick={handleShutterPress}
@@ -1389,7 +1452,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                 )}
               </button>
 
-              {/* Right: Upload Photo (if gallery shown on left) OR Flip Main/Selfie */}
+              {/* Right: Unboxed Upload Photo (if gallery shown on left) OR Flip Main/Selfie */}
               <button
                 type="button"
                 onClick={() =>
@@ -1397,7 +1460,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                     ? fileInputRef.current?.click()
                     : setFacingMode((prev) => (prev === 'environment' ? 'user' : 'environment'))
                 }
-                className="w-12 h-12 rounded-2xl bg-white/[0.08] hover:bg-white/[0.16] flex items-center justify-center text-white/80 transition shrink-0"
+                className="w-12 h-12 flex items-center justify-center text-white/75 hover:text-white transition shrink-0"
                 aria-label={gallery.length > 0 ? 'Upload photo from device' : 'Switch camera'}
                 title={gallery.length > 0 ? 'Upload photo' : 'Switch Main / Selfie camera'}
               >
