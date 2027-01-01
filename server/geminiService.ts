@@ -4,10 +4,17 @@ import type {
   CameraLaunchMode,
   GroundedPlaceResult,
   GroundedSourceLink,
+  MacroStep,
+  MemoryQueryRequest,
+  MemoryQueryResponse,
+  MemoryVaultItem,
   OSInterpretRequest,
   OSInterpretationResult,
   OSNavigationDirective,
   OSSettingKey,
+  ProactiveRoutineId,
+  ProactiveRoutineRequest,
+  ProactiveRoutineResponse,
   SemanticSettingMatch,
   VisionAnalysisRequest,
   VisionAnalysisResponse,
@@ -37,6 +44,7 @@ export const FREE_TIER_MODELS = {
   transcribe: resolveSafeModel(process.env.GEMINI_TRANSCRIBE_MODEL, 'gemini-transcribe-1'),
   tts: resolveSafeModel(process.env.GEMINI_TTS_MODEL, 'gemini-3.8-flash-lite-tts'),
   embedding: resolveSafeModel(process.env.GEMINI_EMBEDDING_MODEL, 'gemini-embedding-2'),
+  live: resolveSafeModel(process.env.GEMINI_LIVE_MODEL, 'gemini-live-1'),
 } as const;
 
 const COMMON_HTTP_OPTIONS = {
@@ -170,6 +178,7 @@ interface DecisionRoutingResult {
     | 'camera_vision'
     | 'os_navigation'
     | 'web_grounding'
+    | 'memory_vault'
     | 'service_action';
   confidence: number;
   needsHelium: boolean;
@@ -327,7 +336,7 @@ async function classifyWithDecision2(
               category_customization:
                 'Adding, removing, or renaming a verb category in the launcher (e.g. "add category Meditate").',
               ephemeral_setting:
-                'Adjusting, inspecting, or listing any device/OS setting: volume, mute, brightness, background/theme/wallpaper, Do Not Disturb, battery check, show/hide battery on home screen, battery saver, keep screen awake, night shift/warm screen, grayscale, high contrast, reduce motion, text size, 12h/24h clock, show/hide seconds or date or status bar, Wi-Fi, Bluetooth, airplane mode, mobile data, location/GPS, voice replies, haptics, voice pause delay, speech language, keyboard numbers row, flashlight/torch, reset settings, or opening the settings catalog.',
+                'Adjusting, inspecting, or listing a SINGLE device/OS setting: volume, mute, brightness, background/theme/wallpaper, Do Not Disturb, Eyes-Free accessibility mode, battery check, show/hide battery on home screen, battery saver, keep screen awake, night shift/warm screen, grayscale, high contrast, reduce motion, text size, 12h/24h clock, show/hide seconds or date or status bar, Wi-Fi, Bluetooth, airplane mode, mobile data, location/GPS, voice replies, haptics, voice pause delay, speech language, keyboard numbers row, flashlight/torch, reset settings, or opening the settings catalog.',
               foreground_summon:
                 'Explicitly asking to show, open, view, or bring forward a currently running background task such as a ride, map, or video.',
               maps_discovery:
@@ -337,11 +346,13 @@ async function classifyWithDecision2(
               camera_vision:
                 'Opening the camera, taking a photo or selfie, recording a video, switching main/selfie camera, live translating text via camera, scanning a document/receipt/sign, or asking what is in front of the camera.',
               os_navigation:
-                'Navigating the OS itself: exiting, quitting, closing, or terminating the current screen or running task ("exit", "end service", "close map", "stop navigation"), minimizing to background ("background", "minimize", "go back", "home screen"), viewing running actions ("show me running actions", "what is running", "task switcher"), closing all tasks ("close all"), opening categories ("show categories"), switching between tasks ("next task", "switch to ride"), or opening the keyboard.',
+                'Navigating the OS itself: exiting, quitting, closing, or terminating the current screen or running task ("exit", "end service", "close map", "stop navigation"), minimizing to background ("background", "minimize", "go back", "home screen"), viewing running actions ("show me running actions", "what is running", "task switcher"), closing all tasks ("close all"), opening categories ("show categories"), opening kernel telemetry ("show kernel telemetry"), switching between tasks ("next task", "switch to ride"), or opening the keyboard.',
               web_grounding:
                 'Asking factual knowledge questions, current news, live weather, science explanations, or summarizing a public web URL.',
+              memory_vault:
+                'Saving a personal fact/code/note into the Personal Memory Vault ("Remember that...", "Save to memory..."), opening the Memory Vault ("Show my memory vault"), or recalling/using a saved personal memory ("What gate is my flight?", "What is the Wi-Fi password?", "Text Carlos the Wi-Fi code from my memory").',
               service_action:
-                'Invoking a personal service: sending a message to a contact, navigating home ("I want to go home", "drive home"), hailing a ride, watching demo films (Blue Forest Tales, Cosmos Odyssey), taking notes, or contextual follow-up refinement.',
+                'Invoking a personal service or compound multi-action macro chain: sending a message to a contact, navigating home ("I want to go home", "drive home"), hailing a ride, watching demo films (Blue Forest Tales, Cosmos Odyssey), taking notes, compound multi-step routines ("Heading home: dim screen, Night Shift on, and text Sofia"), or contextual follow-up refinement.',
             },
           },
           needs_helium: {
@@ -377,6 +388,7 @@ async function classifyWithDecision2(
     routeAnswer.choice === 'camera_vision' ||
     routeAnswer.choice === 'os_navigation' ||
     routeAnswer.choice === 'web_grounding' ||
+    routeAnswer.choice === 'memory_vault' ||
     routeAnswer.choice === 'service_action'
       ? routeAnswer.choice
       : 'service_action';
@@ -418,6 +430,26 @@ function makeSettingResult(
 }
 
 /**
+ * Detects multi-action compound macro utterances (e.g. "Heading home: dim screen, Night Shift on, and text Sofia")
+ * so single-intent fast-paths never swallow a compound routine before Stage 2 decomposes it into macroSteps.
+ */
+function isCompoundMacroUtterance(lower: string): boolean {
+  if (!/[,;:]|\band\b|\bthen\b/.test(lower)) return false;
+  let signals = 0;
+  if (/\b(dim|brightness|brighter)\b/.test(lower)) signals++;
+  if (/\b(night\s*shift|blue\s*light|warm\s*screen)\b/.test(lower)) signals++;
+  if (/\b(volume|mute|unmute)\b/.test(lower)) signals++;
+  if (/\b(dnd|do\s+not\s+disturb|silent\s+mode)\b/.test(lower)) signals++;
+  if (/\b(battery\s*saver|low\s*power)\b/.test(lower)) signals++;
+  if (/\b(wi-?fi|bluetooth|airplane\s*mode)\b/.test(lower)) signals++;
+  if (/\b(eyes[\s-]*free|grayscale|high\s*contrast)\b/.test(lower)) signals++;
+  if (/\b(text|message|tell|send|notify|ping)\s+[a-z]+/.test(lower)) signals++;
+  if (/\b(drive|navigate|directions|heading\s+home|ride|veloride)\b/.test(lower)) signals++;
+  if (/\b(add\s+category|create\s+category)\b/.test(lower)) signals++;
+  return signals >= 2;
+}
+
+/**
  * Deterministic parameter extractor invoked ONLY AFTER gemini-decision-2 has classified
  * the command with high confidence. Keeps device controls instantaneous while preserving
  * Interactions API token quota for complex intent resolution.
@@ -429,9 +461,15 @@ function tryExtractAfterDecision(
 ): OSInterpretationResult | null {
   if (decision.confidence < 0.7) return null;
   const lower = cleanUtterance.toLowerCase().trim();
+  if (isCompoundMacroUtterance(lower)) return null;
 
   if (decision.route === 'ephemeral_setting') {
     const explicitBool = parseExplicitBoolean(lower);
+
+    // Eyes-Free Humanitarian Accessibility Mode
+    if (/\b(eyes[\s-]*free|accessibility\s+narrator|narrator\s+mode|blind\s+mode|screen\s+reader)\b/.test(lower)) {
+      return makeSettingResult(decision, 'eyes_free_mode', { booleanValue: explicitBool });
+    }
 
     // Settings catalog open / discovery
     if (
@@ -727,6 +765,7 @@ function tryExtractDirectMapsNavigation(
 ): OSInterpretationResult | null {
   const stripped = cleanUtterance.replace(/[.!?]+$/g, '').trim();
   const lower = stripped.toLowerCase();
+  if (isCompoundMacroUtterance(lower)) return null;
 
   // Keep broad "I want to go home" / "take me home" / ride-hailing ambiguous or routed to LLM
   if (/\b(ride|uber|taxi|cab|veloride|driver)\b/.test(lower)) return null;
@@ -824,6 +863,47 @@ function tryExtractDirectMapsNavigation(
   return null;
 }
 
+const SETTING_CHANGE_SCHEMA = {
+  type: 'object',
+  properties: {
+    setting: {
+      type: 'string',
+      enum: ALL_SETTING_KEYS,
+    },
+    numericValue: { type: 'number' },
+    stringValue: { type: 'string' },
+    booleanValue: { type: 'boolean' },
+  },
+};
+
+const SERVICE_ACTION_SCHEMA = {
+  type: 'object',
+  properties: {
+    connectorId: { type: 'string' },
+    categoryVerb: { type: 'string' },
+    surfaceType: { type: 'string', enum: ['map', 'ride', 'message', 'video', 'generic'] },
+    openInForeground: { type: 'boolean' },
+    title: { type: 'string' },
+    notificationText: { type: 'string' },
+    destination: { type: 'string' },
+    mapMode: { type: 'string', enum: ['place', 'directions', 'search'] },
+    recipientName: { type: 'string' },
+    messageBody: { type: 'string' },
+    mediaTitle: { type: 'string' },
+    mediaStreamUrl: { type: 'string' },
+  },
+  required: ['connectorId', 'categoryVerb', 'surfaceType', 'openInForeground', 'title', 'notificationText'],
+};
+
+const CATEGORY_MUTATION_SCHEMA = {
+  type: 'object',
+  properties: {
+    operation: { type: 'string', enum: ['add', 'remove', 'rename'] },
+    verb: { type: 'string' },
+    newVerb: { type: 'string' },
+  },
+};
+
 const OS_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
@@ -836,43 +916,16 @@ const OS_RESPONSE_SCHEMA = {
         'foreground_surface',
         'category_customization',
         'connector_auth',
+        'macro_execution',
       ],
     },
     spokenReply: {
       type: 'string',
       description:
-        'MUST be empty string "" for ALL direct actions (ephemeral_setting, direct_service_execution with a serviceAction, foreground_surface, category_customization, connector_auth). Only provide a concise clarifying question for ambiguous_options or a direct answer for pure informational Learn questions.',
+        'MUST be empty string "" for ALL direct actions (ephemeral_setting, direct_service_execution with a serviceAction, foreground_surface, category_customization, connector_auth, macro_execution). Only provide a concise clarifying question for ambiguous_options or a direct answer for pure informational Learn questions.',
     },
-    settingChange: {
-      type: 'object',
-      properties: {
-        setting: {
-          type: 'string',
-          enum: ALL_SETTING_KEYS,
-        },
-        numericValue: { type: 'number' },
-        stringValue: { type: 'string' },
-        booleanValue: { type: 'boolean' },
-      },
-    },
-    serviceAction: {
-      type: 'object',
-      properties: {
-        connectorId: { type: 'string' },
-        categoryVerb: { type: 'string' },
-        surfaceType: { type: 'string', enum: ['map', 'ride', 'message', 'video', 'generic'] },
-        openInForeground: { type: 'boolean' },
-        title: { type: 'string' },
-        notificationText: { type: 'string' },
-        destination: { type: 'string' },
-        mapMode: { type: 'string', enum: ['place', 'directions', 'search'] },
-        recipientName: { type: 'string' },
-        messageBody: { type: 'string' },
-        mediaTitle: { type: 'string' },
-        mediaStreamUrl: { type: 'string' },
-      },
-      required: ['connectorId', 'categoryVerb', 'surfaceType', 'openInForeground', 'title', 'notificationText'],
-    },
+    settingChange: SETTING_CHANGE_SCHEMA,
+    serviceAction: SERVICE_ACTION_SCHEMA,
     ambiguityOptions: {
       type: 'array',
       items: {
@@ -894,15 +947,24 @@ const OS_RESPONSE_SCHEMA = {
       },
     },
     targetForegroundQuery: { type: 'string' },
-    categoryMutation: {
-      type: 'object',
-      properties: {
-        operation: { type: 'string', enum: ['add', 'remove', 'rename'] },
-        verb: { type: 'string' },
-        newVerb: { type: 'string' },
+    categoryMutation: CATEGORY_MUTATION_SCHEMA,
+    targetAuthConnectorId: { type: 'string' },
+    macroSteps: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          stepType: {
+            type: 'string',
+            enum: ['ephemeral_setting', 'direct_service_execution', 'category_customization'],
+          },
+          settingChange: SETTING_CHANGE_SCHEMA,
+          serviceAction: SERVICE_ACTION_SCHEMA,
+          categoryMutation: CATEGORY_MUTATION_SCHEMA,
+        },
+        required: ['stepType'],
       },
     },
-    targetAuthConnectorId: { type: 'string' },
   },
   required: ['intentType', 'spokenReply'],
 };
@@ -1544,10 +1606,22 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
     console.warn('[geminiService] Decisions API unavailable for pre-routing; proceeding to Interactions API:', decisionErr);
   }
 
-  // Instant fast-path for OS navigation commands ("exit", "show me running actions", "background", "close all", "categories", "go back")
+  // Instant fast-path for OS navigation commands ("exit", "show me running actions", "background", "close all", "categories", "show kernel telemetry", "show my memory vault")
   const directOSNav = tryExtractOSNavigationCommand(cleanUtterance, decision);
   if (directOSNav) {
     return directOSNav;
+  }
+
+  // Instant fast-path for Gemini Live Voice & Bilingual Interpreter
+  const directLive = tryExtractLiveInterpreterCommand(cleanUtterance, decision);
+  if (directLive) {
+    return directLive;
+  }
+
+  // Instant fast-path for Personal Memory Vault (save fact or recall/use memory)
+  const directMemory = tryExtractMemoryVaultCommand(cleanUtterance, decision);
+  if (directMemory) {
+    return directMemory;
   }
 
   // Instant fast-path for explicit Google Maps driving/directions/open-map commands
@@ -1574,6 +1648,19 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
     const fastHandled = tryExtractAfterDecision(cleanUtterance, req, decision);
     if (fastHandled) {
       return fastHandled;
+    }
+
+    if (decision.route === 'memory_vault' && decision.confidence >= 0.65) {
+      return {
+        intentType: 'memory_vault',
+        spokenReply: '',
+        decisionRoute: `${FREE_TIER_MODELS.decision}:memory_vault->query`,
+        decisionConfidence: decision.confidence,
+        memoryAction: {
+          operation: 'query',
+          query: cleanUtterance,
+        },
+      };
     }
 
     // Natural OS navigation fallback when Decision 2 routes phrasing like "I'm done with this" or "what tasks are open?"
@@ -1679,16 +1766,16 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
 
   const systemInstruction = `You are the kernel intelligence of Armonía OS, a minimalist verb-driven mobile operating system with zero app icons.
 Behavioral laws:
-1. SILENT DIRECT EXECUTION: Armonía OS is intuitive and transparent. For ANY direct action (ephemeral_setting, direct_service_execution with a serviceAction, foreground_surface, category_customization, connector_auth), you MUST return spokenReply: "" so the OS executes silently with zero spoken or written confirmation. ONLY return a concise spokenReply when intentType="ambiguous_options" (asking a brief clarifying question alongside the alternatives) OR when the user explicitly asks an informational knowledge question (e.g., under Learn) with no device or service action to perform.
+1. SILENT DIRECT EXECUTION: Armonía OS is intuitive and transparent. For ANY direct action (ephemeral_setting, direct_service_execution with a serviceAction, foreground_surface, category_customization, connector_auth, macro_execution), you MUST return spokenReply: "" so the OS executes silently with zero spoken or written confirmation. ONLY return a concise spokenReply when intentType="ambiguous_options" (asking a brief clarifying question alongside the alternatives) OR when the user explicitly asks an informational knowledge question (e.g., under Learn) with no device or service action to perform.
 2. COMPREHENSIVE OS SETTINGS CATALOG (intentType="ephemeral_setting", spokenReply: ""):
-   - Sound & Focus: "volume" (numericValue 0-100), "mute" (booleanValue), "dnd" (booleanValue), "voice_replies" (booleanValue), "haptics" (booleanValue).
+   - Sound & Focus: "volume" (numericValue 0-100), "mute" (booleanValue), "dnd" (booleanValue), "voice_replies" (booleanValue), "haptics" (booleanValue), "eyes_free_mode" (booleanValue, humanitarian accessibility narrator mode).
    - Display & Canvas: "brightness" (numericValue 20-100), "background_color" (6-digit dark hex in stringValue like "#0d2238") or "wallpaper_prompt" (mood keywords in stringValue), "night_shift" (booleanValue, warm blue-light filter), "text_scale" (stringValue: "compact"|"standard"|"large"), "high_contrast" (booleanValue), "grayscale" (booleanValue), "reduce_motion" (booleanValue).
    - Battery & Power: "check_battery" (shows live battery state of charge HUD), "show_battery_on_home" (booleanValue true to show / false to hide battery percentage on home screen), "battery_saver" (booleanValue), "keep_screen_awake" (booleanValue).
    - Home & Clock: "clock_format" (stringValue: "24h"|"12h"), "show_seconds" (booleanValue), "show_date" (booleanValue), "show_status_indicators" (booleanValue).
    - Connectivity: "wifi" (booleanValue), "bluetooth" (booleanValue), "airplane_mode" (booleanValue), "mobile_data" (booleanValue), "location_services" (booleanValue).
    - Voice & Input: "speech_pause_ms" (numericValue 1500-4000 ms), "speech_language" (stringValue: "en-US"|"es-ES"|"fr-FR"|"de-DE"|"pt-BR"|"it-IT"), "keyboard_numbers_row" (booleanValue).
    - Utilities & System: "flashlight" (booleanValue), "open_settings_catalog" (when user asks to see, open, or list available settings), "reset_settings" (restore factory defaults).
-   Map natural expressions intelligently (e.g. "I'm boarding a plane" -> airplane_mode true; "my eyes hurt at night" -> night_shift true; "what's my battery?" -> check_battery; "show my charge on the home screen" -> show_battery_on_home true).
+   Map natural expressions intelligently (e.g. "I'm boarding a plane" -> airplane_mode true; "my eyes hurt at night" -> night_shift true; "what's my battery?" -> check_battery; "show my charge on the home screen" -> show_battery_on_home true; "enable accessibility narrator" -> eyes_free_mode true).
 3. BACKGROUND BY DEFAULT & FOREGROUND MAPS: Messaging ("tell my girlfriend I'm coming in 30 minutes") and ride-hailing run in the background (openInForeground: false, spokenReply: "") and surface as notifications, EXCEPT:
    - Explicit driving, directions, or map navigation ("Drive home", "Navigate to ...", "Directions to ..."): use connectorId="google-maps", surfaceType="map", mapMode="directions", openInForeground: true, and spokenReply: "".
    - Watching a film/video ("watch Blue Forest Tales", "watch Big Buck Bunny", "watch Cosmos Odyssey"): pick the user's preferred connected streaming connector ("cinestream"), match the closest item in mediaCatalog (using its exact streamUrl), and set openInForeground: true with spokenReply: "".
@@ -1696,7 +1783,8 @@ Behavioral laws:
 4. CONTACT AFFINITY: Resolve relationships ("my girlfriend" -> Sofia) from contacts and dispatch silently via preferredConnectorId ("pulsechat") with spokenReply: "".
 5. AMBIGUITY & MULTI-TURN FOLLOW-UPS: When a goal is ambiguous or spans distinct modalities ("I want to go home"), return intentType="ambiguous_options" with a brief clarifying question in spokenReply (e.g. "How would you like to head home?") offering Google Maps (openInForeground: true, mapMode: "directions"), RouteFlow Live (openInForeground: true, mapMode: "directions"), and VeloRide (openInForeground: false so rides run in background). When the user follows up on a prior turn with a direct choice (e.g. "Actually make it a ride instead"), resolve it directly using conversation history and dispatch silently (spokenReply: "").
 6. UNCONNECTED SERVICES: If invoking a connector with connected=false (e.g. "focusnotes"), return intentType="connector_auth" with targetAuthConnectorId="focusnotes" and spokenReply: "".
-7. CUSTOM VERBS: Adding, renaming, or removing verb categories uses intentType="category_customization" with spokenReply: "".`;
+7. CUSTOM VERBS: Adding, renaming, or removing verb categories uses intentType="category_customization" with spokenReply: "".
+8. COMPOUND INTENT MACRO CHAINS (intentType="macro_execution", spokenReply: ""): When the user requests 2 to 5 distinct actions in a single utterance (for example: "Heading home: dim screen to 40%, turn on Night Shift, text Sofia I'll be there in 25 minutes, and drive home" or "Heading home: dim screen, Night Shift on, and text Sofia my ETA"), return intentType="macro_execution", spokenReply: "", and an ordered macroSteps array (2 to 5 items). Each macroStep must set stepType ("ephemeral_setting", "direct_service_execution", or "category_customization") and populate settingChange, serviceAction, or categoryMutation accordingly. Keep messaging/ride steps openInForeground=false, and set openInForeground=true only if a driving/map or video step is included.`;
 
   const compactContext = JSON.stringify({
     volume: req.osContext.volume,
@@ -1928,7 +2016,25 @@ function tryExtractOSNavigationCommand(
     return wrap({ action: 'open_keyboard' });
   }
 
-  // 9. Switch between active running tasks ("switch to map", "next task", "resume video")
+  // 9. Open Personal Memory Vault
+  if (
+    /^(?:please\s+)?(?:(?:show(?:\s+me)?|open|view|list)\s+(?:(?:my|the)\s+)?)?(?:memory\s+vault|personal\s+memory(?:\s+vault)?|saved\s+memories|my\s+memories)$/.test(
+      lower
+    )
+  ) {
+    return wrap({ action: 'open_memory_vault' });
+  }
+
+  // 10. Open Kernel Telemetry Overlay
+  if (
+    /^(?:please\s+)?(?:(?:show(?:\s+me)?|open|view)\s+(?:(?:the|my)\s+)?)?(?:kernel\s+telemetry|judge\s+telemetry|telemetry|kernel\s+metrics|model\s+telemetry)$/.test(
+      lower
+    )
+  ) {
+    return wrap({ action: 'open_telemetry' });
+  }
+
+  // 11. Switch between active running tasks ("switch to map", "next task", "resume video")
   const switchMatch = lower.match(
     /^(?:please\s+)?(?:switch\s+to|go\s+to|resume|return\s+to|back\s+to)\s+(?:the\s+|my\s+)?(map|maps|navigation|ride|veloride|video|movie|stream|message|messages)$/
   );
@@ -1937,6 +2043,97 @@ function tryExtractOSNavigationCommand(
   }
   if (/^(?:please\s+)?(?:next\s+task|previous\s+task|switch\s+task|switch\s+app|next\s+action)$/.test(lower)) {
     return wrap({ action: 'switch_task', targetQuery: lower });
+  }
+
+  return null;
+}
+
+function tryExtractLiveInterpreterCommand(
+  cleanUtterance: string,
+  decision: DecisionRoutingResult | null
+): OSInterpretationResult | null {
+  const stripped = cleanUtterance.replace(/[.!?]+$/g, '').trim();
+  const lower = stripped.toLowerCase();
+
+  if (
+    /\b(live\s+(?:voice\s+)?interpreter|bilingual\s+interpreter|gemini\s+live(?:\s+voice)?|voice\s+interpreter|start\s+interpreter)\b/.test(
+      lower
+    ) ||
+    /\binterpret\s+[a-z]+\s+(?:and|to|into)\s+[a-z]+/.test(lower)
+  ) {
+    const pairMatch = stripped.match(/interpret\s+([A-Za-z]+)\s+(?:and|to|into)\s+([A-Za-z]+)/i);
+    return {
+      intentType: 'live_interpreter',
+      spokenReply: '',
+      decisionRoute: decision
+        ? `${FREE_TIER_MODELS.decision}:${decision.route}->live-interpreter`
+        : 'live-interpreter',
+      decisionConfidence: decision?.confidence,
+      liveInterpreter: {
+        sourceLanguage: pairMatch?.[1] || 'English',
+        targetLanguage: pairMatch?.[2] || 'Spanish',
+      },
+    };
+  }
+  return null;
+}
+
+function tryExtractMemoryVaultCommand(
+  cleanUtterance: string,
+  decision: DecisionRoutingResult | null
+): OSInterpretationResult | null {
+  const stripped = cleanUtterance.replace(/[.!?]+$/g, '').trim();
+  const lower = stripped.toLowerCase();
+  if (isCompoundMacroUtterance(lower)) return null;
+
+  // Explicit save-to-memory intent
+  const saveMatch = stripped.match(
+    /^(?:please\s+)?(?:remember(?:\s+that)?|save\s+(?:this\s+)?to\s+(?:my\s+)?memory(?:\s+vault)?(?:\s*:|\s+that)?|store\s+in\s+(?:my\s+)?memory(?:\s*:|\s+that)?|add\s+to\s+(?:my\s+)?memory(?:\s*:|\s+that)?)\s+(.+)$/i
+  );
+  if (saveMatch) {
+    const rawBody = saveMatch[1].trim();
+    if (rawBody.length >= 2) {
+      const colonIdx = rawBody.indexOf(':');
+      const title =
+        colonIdx > 1 && colonIdx <= 42
+          ? rawBody.slice(0, colonIdx).trim()
+          : rawBody.split(/\s+/).slice(0, 5).join(' ').replace(/[,.;:-]+$/, '');
+      const content = colonIdx > 1 && colonIdx <= 42 ? rawBody.slice(colonIdx + 1).trim() || rawBody : rawBody;
+      return {
+        intentType: 'memory_vault',
+        spokenReply: '',
+        decisionRoute: decision
+          ? `${FREE_TIER_MODELS.decision}:memory_vault->save`
+          : 'memory_vault->save',
+        decisionConfidence: decision?.confidence,
+        memoryAction: {
+          operation: 'save',
+          title: title || 'Saved Memory',
+          content,
+        },
+      };
+    }
+  }
+
+  // Explicit recall / use saved memory patterns
+  if (
+    /\b(from\s+my\s+memory|in\s+my\s+memory|memory\s+vault)\b/.test(lower) ||
+    /\b(what(?:'s|\s+is)\s+(?:the\s+|my\s+)?(?:wi-?fi\s+(?:password|code|network)|door\s+code|entry\s+(?:code|keypad)|flight\s+(?:gate|seat|number|boarding)|boarding\s+(?:gate|time|pass))|what\s+gate\s+is\s+my\s+flight)\b/.test(
+      lower
+    )
+  ) {
+    return {
+      intentType: 'memory_vault',
+      spokenReply: '',
+      decisionRoute: decision
+        ? `${FREE_TIER_MODELS.decision}:memory_vault->query`
+        : 'memory_vault->query',
+      decisionConfidence: decision?.confidence,
+      memoryAction: {
+        operation: 'query',
+        query: stripped,
+      },
+    };
   }
 
   return null;
@@ -2291,4 +2488,305 @@ export async function semanticSearchSettings(query: string): Promise<SemanticSet
 
   const aboveThreshold = ranked.filter((item) => item.score >= 0.45).slice(0, 6);
   return aboveThreshold.length > 0 ? aboveThreshold : ranked.slice(0, 4);
+}
+
+const MEMORY_QUERY_SCHEMA = {
+  type: 'object',
+  properties: {
+    answer: { type: 'string' },
+    matchedItemIds: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+    suggestedServiceAction: SERVICE_ACTION_SCHEMA,
+  },
+  required: ['answer', 'matchedItemIds'],
+};
+
+function lexicalRankMemoryItems(query: string, items: MemoryVaultItem[]): MemoryVaultItem[] {
+  const tokens = query
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+  const scored = items.map((item) => {
+    const hay = `${item.title} ${item.content}`.toLowerCase();
+    let hits = 0;
+    for (const tok of tokens) {
+      if (hay.includes(tok)) hits++;
+    }
+    return { item, score: hits };
+  });
+  scored.sort((a, b) => b.score - a.score || b.item.createdAt - a.item.createdAt);
+  return scored.slice(0, 4).map((s) => s.item);
+}
+
+/**
+ * Personal Memory Vault Semantic Recall & Synthesis.
+ * Ranks saved memories with Gemini Embedding 2 (or fast lexical fallback when <= 3 items),
+ * then synthesizes a grounded 1-2 sentence answer (+ optional message dispatch action) via Gemini 3.5 Flash-Lite.
+ */
+export async function queryMemoryVault(req: MemoryQueryRequest): Promise<MemoryQueryResponse> {
+  const query = req.query.trim();
+  const items = Array.isArray(req.items) ? req.items.slice(0, 50) : [];
+  if (items.length === 0) {
+    return {
+      answer: 'Your Personal Memory Vault is currently empty. Save a note by voice or from the camera.',
+      matchedItemIds: [],
+      model: FREE_TIER_MODELS.primary,
+    };
+  }
+
+  const ai = getV1Client();
+  let topItems: MemoryVaultItem[] = items;
+
+  if (items.length <= 3) {
+    topItems = lexicalRankMemoryItems(query, items);
+  } else {
+    try {
+      const docTexts = items.map((it) => `${it.title}: ${it.content}`);
+      const [docRes, queryRes] = await Promise.all([
+        withRetryBackoff(() =>
+          withTimeout(
+            ai.models.embedContent({
+              model: FREE_TIER_MODELS.embedding,
+              contents: docTexts.map((text) => ({ parts: [{ text }] })),
+              config: { taskType: 'RETRIEVAL_DOCUMENT' },
+            }),
+            8000,
+            'Gemini Embedding 2 Memory Docs'
+          )
+        ),
+        withRetryBackoff(() =>
+          withTimeout(
+            ai.models.embedContent({
+              model: FREE_TIER_MODELS.embedding,
+              contents: query,
+              config: { taskType: 'RETRIEVAL_QUERY' },
+            }),
+            6000,
+            'Gemini Embedding 2 Memory Query'
+          )
+        ),
+      ]);
+      const queryVec = queryRes.embeddings?.[0]?.values ?? [];
+      const docVecs = docRes.embeddings ?? [];
+      if (queryVec.length > 0 && docVecs.length === items.length) {
+        topItems = items
+          .map((item, idx) => ({
+            item,
+            score: cosineSimilarity(queryVec, docVecs[idx]?.values ?? []),
+          }))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 4)
+          .map((r) => r.item);
+      } else {
+        topItems = lexicalRankMemoryItems(query, items);
+      }
+    } catch {
+      topItems = lexicalRankMemoryItems(query, items);
+    }
+  }
+
+  const contactsBlock = Array.isArray(req.contacts) && req.contacts.length > 0
+    ? JSON.stringify(req.contacts.map(({ name, relation, preferredConnectorId, handle }) => ({ name, relation, preferredConnectorId, handle })))
+    : '[]';
+
+  const interaction = await withRetryBackoff(() =>
+    createInteractionWithTimeout(
+      ai,
+      {
+        model: FREE_TIER_MODELS.primary,
+        system_instruction:
+          'You are Armonía OS Personal Memory Vault intelligence. Answer the user query in 1-2 crisp, accurate plain sentences grounded ONLY in the provided memory items. Put the matching item IDs in matchedItemIds. If the user explicitly asks to text, message, or send the recalled detail to a contact (using the provided contacts list), populate suggestedServiceAction with surfaceType="message", categoryVerb="Connect", openInForeground=false, connectorId from the contact preferredConnectorId (or "directsms"), recipientName, messageBody containing the recalled fact, title, and notificationText. Otherwise omit suggestedServiceAction.',
+        input: `Saved Memories:\n${JSON.stringify(
+          topItems.map(({ id, title, content, source }) => ({ id, title, content, source }))
+        )}\nContacts:\n${contactsBlock}\n\nUser Query: "${query}"`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: MEMORY_QUERY_SCHEMA,
+        },
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+      },
+      10000
+    )
+  );
+
+  const raw = (interaction.output_text || '{}')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const parsed = JSON.parse(raw || '{}') as Partial<MemoryQueryResponse>;
+
+  return {
+    answer: (parsed.answer || 'No matching details found in your Memory Vault.').trim(),
+    matchedItemIds: Array.isArray(parsed.matchedItemIds)
+      ? parsed.matchedItemIds.map(String)
+      : topItems.slice(0, 1).map((i) => i.id),
+    ...(parsed.suggestedServiceAction ? { suggestedServiceAction: parsed.suggestedServiceAction } : {}),
+    model: items.length > 3 ? `${FREE_TIER_MODELS.embedding}+${FREE_TIER_MODELS.primary}` : FREE_TIER_MODELS.primary,
+  };
+}
+
+/**
+ * Mints a single-use, short-lived server-side Ephemeral Token on v1beta for direct browser WebSocket
+ * connection to Gemini Live (gemini-live-1). Never exposes GEMINI_API_KEY to the browser.
+ */
+export async function mintLiveEphemeralToken(): Promise<{ token: string; model: string }> {
+  const v1betaClient = getAudioClient();
+  const authTokensApi = (
+    v1betaClient as unknown as {
+      authTokens?: {
+        create: (opts: Record<string, unknown>) => Promise<{ name?: string }>;
+      };
+    }
+  ).authTokens;
+
+  if (!authTokensApi || typeof authTokensApi.create !== 'function') {
+    throw new Error('Gemini Live ephemeral token API is unavailable in this SDK version.');
+  }
+
+  const token = await withTimeout(
+    authTokensApi.create({
+      config: {
+        uses: 1,
+        expireTime: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+        newSessionExpireTime: new Date(Date.now() + 60 * 1000).toISOString(),
+        liveConnectConstraints: {
+          model: FREE_TIER_MODELS.live,
+          config: {
+            sessionResumption: {},
+            responseModalities: ['AUDIO'],
+          },
+        },
+      },
+    }),
+    8000,
+    'Gemini Live Ephemeral Token'
+  );
+
+  if (!token?.name) {
+    throw new Error('Failed to mint Gemini Live ephemeral token.');
+  }
+
+  return {
+    token: token.name,
+    model: FREE_TIER_MODELS.live,
+  };
+}
+
+interface ProactiveDecisionResponseLike {
+  answers?: {
+    should_suggest?: DecisionNoulAnswer;
+    routine_choice?: DecisionChoiceAnswer;
+  };
+}
+
+/**
+ * Zero-output-token situational routine evaluator powered by gemini-decision-2 (v1beta Decisions API).
+ * Runs two parallel rubric questions (`should_suggest` noul + `routine_choice` choice) to decide
+ * whether to display a whisper-quiet 1-line proactive routine on the home screen.
+ */
+export async function evaluateProactiveRoutine(
+  req: ProactiveRoutineRequest
+): Promise<ProactiveRoutineResponse> {
+  const decisionsAi = getDecisionsClient();
+  const decisionsApi = (decisionsAi as unknown as {
+    decisions: { create: (payload: Record<string, unknown>) => Promise<ProactiveDecisionResponseLike> };
+  }).decisions;
+
+  const summaryText = `Device context: battery=${req.batteryLevel}%, charging=${req.charging}, localHour=${req.localHour}, nightShift=${req.nightShift}, batterySaver=${req.batterySaver}, activeTaskCount=${req.activeTaskCount}.`;
+
+  const result = await withRetryBackoff(() =>
+    withTimeout(
+      decisionsApi.create({
+        model: FREE_TIER_MODELS.decision,
+        input: [{ type: 'text', text: summaryText }],
+        questions: {
+          should_suggest: {
+            type: 'noul',
+            instructions:
+              'Should Armonía OS quietly surface a 1-line proactive routine whisper right now based on clear situational value without annoying the user?',
+            criteria: {
+              true_description:
+                'Battery is <= 25% and not charging (and batterySaver is off), OR it is evening/night (localHour >= 20 or <= 5) with nightShift off, OR activeTaskCount > 0 when returning home.',
+              false_description:
+                'Battery is healthy, settings already match time of day, and no urgent situational routine applies.',
+            },
+          },
+          routine_choice: {
+            type: 'choice',
+            instructions: 'Which proactive situational routine is most relevant for this device context?',
+            criteria: {
+              low_battery_commute:
+                'Battery is low (<= 25%) and not charging, with batterySaver currently off.',
+              evening_eye_comfort:
+                'It is late evening or night (hour >= 20 or <= 5) and Night Shift is currently off.',
+              resume_active_ride:
+                'There is at least one active background task running that the user can inspect or resume.',
+            },
+          },
+        },
+      }),
+      3500,
+      'Gemini Decisions Proactive Routine'
+    )
+  );
+
+  const suggestAnswer = result.answers?.should_suggest;
+  const choiceAnswer = result.answers?.routine_choice;
+  const score = suggestAnswer?.type === 'noul' ? suggestAnswer.noul : 0;
+  const confidence =
+    suggestAnswer?.type === 'noul' && choiceAnswer?.type === 'choice'
+      ? Math.min(suggestAnswer.confidence, choiceAnswer.confidence)
+      : suggestAnswer?.confidence ?? 0;
+
+  const chosen = choiceAnswer?.type === 'choice' ? (choiceAnswer.choice as ProactiveRoutineId) : undefined;
+
+  const routineSpecs: Record<
+    ProactiveRoutineId,
+    { eligible: boolean; label: string; macroSteps: MacroStep[] }
+  > = {
+    low_battery_commute: {
+      eligible: !req.charging && req.batteryLevel <= 25 && !req.batterySaver,
+      label: 'Low battery · dim screen & Battery Saver',
+      macroSteps: [
+        { stepType: 'ephemeral_setting', settingChange: { setting: 'brightness', numericValue: 45 } },
+        { stepType: 'ephemeral_setting', settingChange: { setting: 'battery_saver', booleanValue: true } },
+      ],
+    },
+    evening_eye_comfort: {
+      eligible: (req.localHour >= 20 || req.localHour <= 5) && !req.nightShift,
+      label: 'Evening comfort · Night Shift & softer display',
+      macroSteps: [
+        { stepType: 'ephemeral_setting', settingChange: { setting: 'night_shift', booleanValue: true } },
+        { stepType: 'ephemeral_setting', settingChange: { setting: 'brightness', numericValue: 65 } },
+      ],
+    },
+    resume_active_ride: {
+      eligible: req.activeTaskCount > 0,
+      label: 'Active task running · open task switcher',
+      macroSteps: [],
+    },
+  };
+
+  const spec = chosen && routineSpecs[chosen] ? routineSpecs[chosen] : undefined;
+  const shouldSuggest = Boolean(spec?.eligible && score >= 0.8 && confidence >= 0.8);
+
+  return {
+    shouldSuggest,
+    score,
+    confidence,
+    ...(shouldSuggest && chosen && spec
+      ? {
+          routineId: chosen,
+          label: spec.label,
+          macroSteps: spec.macroSteps,
+        }
+      : {}),
+    model: FREE_TIER_MODELS.decision,
+  };
 }

@@ -61,6 +61,7 @@ export const DEFAULT_OS_SETTINGS: OSSettingsState = {
   speechLanguage: 'en-US',
   keyboardNumbersRow: false,
   flashlight: false,
+  eyesFreeMode: false,
 };
 
 export const SETTING_CATEGORIES: SettingCategoryMeta[] = [
@@ -110,6 +111,14 @@ export const OS_SETTINGS_CATALOG: SettingsCatalogEntry[] = [
     description: 'Subtle vibration feedback on supported mobile devices.',
     controlKind: 'toggle',
     exampleCommands: ['Turn off haptics', 'Enable vibration feedback'],
+  },
+  {
+    key: 'eyes_free_mode',
+    category: 'sound',
+    label: 'Eyes-Free Mode',
+    description: 'Boosts text size, high contrast, spoken confirmations, haptic patterns, and 1-tap scene narration.',
+    controlKind: 'toggle',
+    exampleCommands: ['Enable Eyes-Free Mode', 'Accessibility narrator on'],
   },
 
   // Display & Canvas
@@ -381,6 +390,7 @@ export const ALL_SETTING_KEYS: OSSettingKey[] = [
   'speech_language',
   'keyboard_numbers_row',
   'flashlight',
+  'eyes_free_mode',
   'open_settings_catalog',
   'reset_settings',
 ];

@@ -65,6 +65,8 @@ function getBooleanSettingValue(settings: OSSettingsState, key: SettingsCatalogE
       return settings.keyboardNumbersRow;
     case 'flashlight':
       return settings.flashlight;
+    case 'eyes_free_mode':
+      return settings.eyesFreeMode;
     default:
       return false;
   }
@@ -441,7 +443,7 @@ export const SettingsCatalogOverlay: React.FC<SettingsCatalogOverlayProps> = ({
                               style={{ backgroundColor: hex }}
                               className={`w-5 h-5 rounded-full transition-transform ${
                                 settings.backgroundColor === hex
-                                  ? 'scale-125 ring-1 ring-white/80'
+                                  ? 'scale-125 shadow-[0_0_12px_rgba(255,255,255,0.55)]'
                                   : 'opacity-70 hover:opacity-100'
                               }`}
                               aria-label={`Canvas ${hex}`}

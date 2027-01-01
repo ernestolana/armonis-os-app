@@ -7,13 +7,22 @@ import { fileURLToPath } from 'node:url';
 import {
   FREE_TIER_MODELS,
   analyzeCameraVision,
+  evaluateProactiveRoutine,
   extractHttpStatus,
   interpretOSCommand,
+  mintLiveEphemeralToken,
+  queryMemoryVault,
   semanticSearchSettings,
   synthesizeBriefSpeech,
   transcribeAudioBase64,
 } from './geminiService.js';
-import type { OSInterpretRequest, VisionAnalysisMode, VisionFrameInput } from '../shared/types.js';
+import type {
+  ContactAffinity,
+  MemoryVaultItem,
+  OSInterpretRequest,
+  VisionAnalysisMode,
+  VisionFrameInput,
+} from '../shared/types.js';
 
 const app = express();
 const isProduction = process.env.NODE_ENV === 'production';
@@ -66,6 +75,7 @@ app.get('/api/health', (_req, res) => {
       transcribe: FREE_TIER_MODELS.transcribe,
       tts: FREE_TIER_MODELS.tts,
       embedding: FREE_TIER_MODELS.embedding,
+      live: FREE_TIER_MODELS.live,
     },
     groundingTools: ['google_search', 'google_maps', 'url_context'],
     mapsPlatformEmbed: Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY),
@@ -236,6 +246,102 @@ app.post('/api/os/vision', async (req, res) => {
     res.status(status).json({
       error: status === 429 ? 'Gemini vision rate limit reached. Please retry in a moment.' : message,
     });
+  }
+});
+
+app.post('/api/os/memory/query', async (req, res) => {
+  try {
+    const body = (req.body || {}) as {
+      query?: unknown;
+      items?: unknown;
+      contacts?: unknown;
+    };
+    if (typeof body.query !== 'string' || !body.query.trim() || body.query.trim().length > 400) {
+      res.status(400).json({ error: 'Query must be between 1 and 400 characters.' });
+      return;
+    }
+    if (!Array.isArray(body.items)) {
+      res.status(400).json({ error: 'Missing items array.' });
+      return;
+    }
+    const sanitizedItems: MemoryVaultItem[] = body.items
+      .slice(0, 50)
+      .filter((raw): raw is MemoryVaultItem => {
+        if (!raw || typeof raw !== 'object') return false;
+        const it = raw as Partial<MemoryVaultItem>;
+        return typeof it.id === 'string' && typeof it.title === 'string' && typeof it.content === 'string';
+      })
+      .map((it) => ({
+        id: it.id.slice(0, 64),
+        title: it.title.trim().slice(0, 140),
+        content: it.content.trim().slice(0, 1200),
+        source: it.source === 'camera' || it.source === 'voice' ? it.source : 'preset',
+        createdAt: typeof it.createdAt === 'number' ? it.createdAt : Date.now(),
+      }));
+
+    const sanitizedContacts: ContactAffinity[] | undefined = Array.isArray(body.contacts)
+      ? (body.contacts.slice(0, 20) as ContactAffinity[])
+      : undefined;
+
+    const result = await queryMemoryVault({
+      query: body.query.trim(),
+      items: sanitizedItems,
+      contacts: sanitizedContacts,
+    });
+    res.json(result);
+  } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
+    const message = err instanceof Error ? err.message : 'Memory query failed';
+    console.error('[/api/os/memory/query] Error:', message);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/os/live-token', async (_req, res) => {
+  try {
+    const result = await mintLiveEphemeralToken();
+    res.json(result);
+  } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
+    const message = err instanceof Error ? err.message : 'Unable to mint Gemini Live ephemeral token';
+    console.error('[/api/os/live-token] Error:', message);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/os/proactive-routine', async (req, res) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const batteryLevel =
+      typeof body.batteryLevel === 'number' && Number.isFinite(body.batteryLevel)
+        ? Math.min(100, Math.max(0, Math.round(body.batteryLevel)))
+        : 80;
+    const charging = Boolean(body.charging);
+    const localHour =
+      typeof body.localHour === 'number' && Number.isFinite(body.localHour)
+        ? Math.min(23, Math.max(0, Math.floor(body.localHour)))
+        : new Date().getHours();
+    const nightShift = Boolean(body.nightShift);
+    const batterySaver = Boolean(body.batterySaver);
+    const activeTaskCount =
+      typeof body.activeTaskCount === 'number' && Number.isFinite(body.activeTaskCount)
+        ? Math.max(0, Math.floor(body.activeTaskCount))
+        : 0;
+
+    const result = await evaluateProactiveRoutine({
+      batteryLevel,
+      charging,
+      localHour,
+      nightShift,
+      batterySaver,
+      activeTaskCount,
+    });
+    res.json(result);
+  } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
+    const message = err instanceof Error ? err.message : 'Proactive routine evaluation failed';
+    console.error('[/api/os/proactive-routine] Error:', message);
+    res.status(status).json({ error: message });
   }
 });
 

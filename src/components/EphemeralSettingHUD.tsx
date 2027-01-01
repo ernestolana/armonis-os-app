@@ -174,8 +174,10 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
                   onRefreshTimer('background_color');
                 }}
                 style={{ backgroundColor: hex }}
-                className={`w-6 h-6 rounded-full ring-1 ring-white/25 transition-transform ${
-                  settings.backgroundColor === hex ? 'scale-125 ring-white/80' : 'opacity-75 hover:opacity-100'
+                className={`w-6 h-6 rounded-full transition-transform ${
+                  settings.backgroundColor === hex
+                    ? 'scale-125 shadow-[0_0_12px_rgba(255,255,255,0.55)]'
+                    : 'opacity-75 hover:opacity-100'
                 }`}
                 aria-label={`Select canvas ${hex}`}
               />
@@ -354,6 +356,14 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
         renderToggleRow(<Volume2 className="w-4 h-4" />, 'Spoken Clarifications', settings.voiceReplies, 'voice_replies')}
       {hudKind === 'haptics' &&
         renderToggleRow(<Vibrate className="w-4 h-4" />, 'Tactile Haptics', settings.haptics, 'haptics')}
+      {hudKind === 'eyes_free_mode' &&
+        renderToggleRow(
+          <Eye className="w-4 h-4" />,
+          'Eyes-Free Mode',
+          settings.eyesFreeMode,
+          'eyes_free_mode',
+          settings.eyesFreeMode ? 'Large text, high contrast, voice & haptics active' : 'Standard mode'
+        )}
       {hudKind === 'night_shift' &&
         renderToggleRow(
           <Moon className="w-4 h-4" />,

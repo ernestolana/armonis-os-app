@@ -82,6 +82,7 @@ export type OSSettingKey =
   | 'speech_language'
   | 'keyboard_numbers_row'
   | 'flashlight'
+  | 'eyes_free_mode'
   | 'open_settings_catalog'
   | 'reset_settings';
 
@@ -115,6 +116,7 @@ export interface OSSettingsState {
   speechLanguage: SpeechLanguageCode;
   keyboardNumbersRow: boolean;
   flashlight: boolean;
+  eyesFreeMode: boolean;
 }
 
 export interface BatteryTelemetry {
@@ -258,11 +260,90 @@ export type OSNavigationAction =
   | 'clear_all_tasks'
   | 'open_categories'
   | 'open_keyboard'
+  | 'open_memory_vault'
+  | 'open_live_interpreter'
+  | 'open_telemetry'
   | 'switch_task';
 
 export interface OSNavigationDirective {
   action: OSNavigationAction;
   targetQuery?: string;
+}
+
+export interface MacroStep {
+  stepType: 'ephemeral_setting' | 'direct_service_execution' | 'category_customization';
+  settingChange?: EphemeralSettingMutation;
+  serviceAction?: ServiceExecutionDirective;
+  categoryMutation?: CategoryMutation;
+}
+
+export interface MemoryVaultItem {
+  id: string;
+  title: string;
+  content: string;
+  source: 'voice' | 'camera' | 'preset';
+  createdAt: number;
+}
+
+export interface MemoryActionDirective {
+  operation: 'save' | 'query' | 'open';
+  title?: string;
+  content?: string;
+  query?: string;
+}
+
+export interface MemoryQueryRequest {
+  query: string;
+  items: MemoryVaultItem[];
+  contacts?: ContactAffinity[];
+}
+
+export interface MemoryQueryResponse {
+  answer: string;
+  matchedItemIds: string[];
+  suggestedServiceAction?: ServiceExecutionDirective;
+  model: string;
+}
+
+export interface LiveInterpreterDirective {
+  sourceLanguage?: string;
+  targetLanguage?: string;
+}
+
+export type ProactiveRoutineId =
+  | 'low_battery_commute'
+  | 'evening_eye_comfort'
+  | 'resume_active_ride';
+
+export interface ProactiveRoutineRequest {
+  batteryLevel: number;
+  charging: boolean;
+  localHour: number;
+  nightShift: boolean;
+  batterySaver: boolean;
+  activeTaskCount: number;
+}
+
+export interface ProactiveRoutineResponse {
+  shouldSuggest: boolean;
+  score: number;
+  confidence: number;
+  routineId?: ProactiveRoutineId;
+  label?: string;
+  macroSteps?: MacroStep[];
+  model: string;
+}
+
+export interface KernelTelemetryEntry {
+  timestamp: number;
+  utterance: string;
+  endpoint: string;
+  decisionRoute?: string;
+  confidence?: number;
+  interactionId?: string;
+  latencyMs: number;
+  zeroOutputTokenSaved: boolean;
+  offlineHandled: boolean;
 }
 
 export interface OSInterpretationResult {
@@ -275,7 +356,10 @@ export interface OSInterpretationResult {
     | 'connector_auth'
     | 'grounded_response'
     | 'camera_action'
-    | 'os_navigation';
+    | 'os_navigation'
+    | 'macro_execution'
+    | 'memory_vault'
+    | 'live_interpreter';
   spokenReply: string;
   decisionRoute?: string;
   settingChange?: EphemeralSettingMutation;
@@ -287,6 +371,9 @@ export interface OSInterpretationResult {
   groundedResponse?: GroundedResponsePayload;
   cameraAction?: CameraLaunchDirective;
   osNavigation?: OSNavigationDirective;
+  macroSteps?: MacroStep[];
+  memoryAction?: MemoryActionDirective;
+  liveInterpreter?: LiveInterpreterDirective;
   interactionId?: string;
   ambientGradient?: string;
   decisionConfidence?: number;
@@ -309,5 +396,6 @@ export interface OSInterpretRequest {
     contacts: ContactAffinity[];
     activeTasks: Array<Pick<BackgroundTask, 'id' | 'connectorId' | 'serviceName' | 'title' | 'surfaceType'>>;
     mediaCatalog: MediaCatalogItem[];
+    memoryVault?: MemoryVaultItem[];
   };
 }

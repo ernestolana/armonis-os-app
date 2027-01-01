@@ -27,9 +27,15 @@ import type {
   ConnectorProfile,
   EphemeralSettingMutation,
   GroundedResponsePayload,
+  KernelTelemetryEntry,
+  LiveInterpreterDirective,
+  MacroStep,
   MapEmbedMode,
+  MemoryQueryResponse,
+  MemoryVaultItem,
   OSInterpretationResult,
   OSSettingKey,
+  ProactiveRoutineResponse,
   ServiceExecutionDirective,
   VerbCategory,
 } from '../shared/types';
@@ -38,7 +44,9 @@ import {
   DEFAULT_CONTACTS,
   DEFAULT_HOME_ADDRESS,
   DEFAULT_MEDIA_CATALOG,
+  DEFAULT_MEMORY_VAULT,
   DEFAULT_VERB_CATEGORIES,
+  MEMORY_VAULT_STORAGE_KEY,
 } from './data/defaultProfile';
 import { useVoiceEngine } from './hooks/useVoiceEngine';
 import { useOSSettings } from './hooks/useOSSettings';
@@ -47,6 +55,10 @@ import { SettingsCatalogOverlay } from './components/SettingsCatalogOverlay';
 import { GroundedResultOverlay } from './components/GroundedResultOverlay';
 import { CameraOverlay } from './components/CameraOverlay';
 import { GoogleMapsView } from './components/GoogleMapsView';
+import { MemoryVaultOverlay } from './components/MemoryVaultOverlay';
+import { LiveInterpreterOverlay } from './components/LiveInterpreterOverlay';
+import { KernelTelemetryOverlay } from './components/KernelTelemetryOverlay';
+import { resolveOfflineCommand } from './utils/offlineKernel';
 
 type ActiveOverlay =
   | 'none'
@@ -58,7 +70,10 @@ type ActiveOverlay =
   | 'auth_modal'
   | 'settings_catalog'
   | 'grounded_result'
-  | 'camera';
+  | 'camera'
+  | 'memory_vault'
+  | 'live_interpreter'
+  | 'telemetry';
 
 const KEYBOARD_NUMBERS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
 const KEYBOARD_ROWS = [
@@ -194,9 +209,65 @@ export default function App() {
   const [ambiguityPrompt, setAmbiguityPrompt] = useState<string>('');
   const [groundedResult, setGroundedResult] = useState<GroundedResponsePayload | null>(null);
   const [cameraDirective, setCameraDirective] = useState<CameraLaunchDirective | null>(null);
+  const [liveDirective, setLiveDirective] = useState<LiveInterpreterDirective | null>(null);
   const [mapEmbedMode, setMapEmbedMode] = useState<MapEmbedMode>('place');
   const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(null);
   const [previousInteractionId, setPreviousInteractionId] = useState<string | undefined>(undefined);
+
+  // Personal Memory Vault (persisted in localStorage with 2 pre-seeded demo items)
+  const [memoryVault, setMemoryVault] = useState<MemoryVaultItem[]>(() => {
+    if (typeof window === 'undefined') return DEFAULT_MEMORY_VAULT;
+    try {
+      const raw = window.localStorage.getItem(MEMORY_VAULT_STORAGE_KEY);
+      if (!raw) return DEFAULT_MEMORY_VAULT;
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed as MemoryVaultItem[];
+      }
+      return DEFAULT_MEMORY_VAULT;
+    } catch {
+      return DEFAULT_MEMORY_VAULT;
+    }
+  });
+  const [memoryInitialQuery, setMemoryInitialQuery] = useState('');
+  const [memoryInitialResult, setMemoryInitialResult] = useState<MemoryQueryResponse | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(MEMORY_VAULT_STORAGE_KEY, JSON.stringify(memoryVault));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [memoryVault]);
+
+  const addMemoryItem = useCallback(
+    (title: string, content: string, source: 'voice' | 'camera' | 'preset') => {
+      const newItem: MemoryVaultItem = {
+        id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: title.trim() || 'Saved Memory',
+        content: content.trim(),
+        source,
+        createdAt: Date.now(),
+      };
+      setMemoryVault((prev) => [newItem, ...prev].slice(0, 50));
+    },
+    []
+  );
+
+  const deleteMemoryItem = useCallback((id: string) => {
+    setMemoryVault((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  // Rolling 15-call Kernel Telemetry Ring Buffer
+  const [telemetryLog, setTelemetryLog] = useState<KernelTelemetryEntry[]>([]);
+  const recordTelemetry = useCallback((entry: Omit<KernelTelemetryEntry, 'timestamp'>) => {
+    setTelemetryLog((prev) => [...prev.slice(-14), { ...entry, timestamp: Date.now() }]);
+  }, []);
+
+  // Whisper-Quiet Situational Routine state (debounced >= 3 minutes)
+  const [proactiveWhisper, setProactiveWhisper] = useState<ProactiveRoutineResponse | null>(null);
+  const lastProactiveCheckRef = useRef<number>(0);
+  const prevOverlayForWhisperRef = useRef<ActiveOverlay>('none');
 
   // Sync keyboard numbers row preference whenever updated by voice/text/catalog
   useEffect(() => {
@@ -287,7 +358,11 @@ export default function App() {
   );
 
   const spawnOrUpdateTask = useCallback(
-    (action: ServiceExecutionDirective, connectorsOverride?: ConnectorProfile[]) => {
+    (
+      action: ServiceExecutionDirective,
+      connectorsOverride?: ConnectorProfile[],
+      opts?: { suppressOverlayChange?: boolean }
+    ) => {
       const activeConnectors = connectorsOverride ?? connectors;
       const connector = activeConnectors.find((c) => c.id === action.connectorId);
       const id = `task-${action.connectorId}-${Date.now()}`;
@@ -334,6 +409,10 @@ export default function App() {
 
       setBackgroundTasks((prev) => [newTask, ...prev.filter((t) => t.connectorId !== action.connectorId)]);
 
+      if (opts?.suppressOverlayChange) {
+        return;
+      }
+
       if (action.openInForeground) {
         setForegroundTaskId(id);
         setShowVideoControls(false);
@@ -346,6 +425,124 @@ export default function App() {
     },
     [connectors]
   );
+
+  // Sequential 160ms-staggered Compound Macro Chain executor
+  const executeMacroSteps = useCallback(
+    (steps: MacroStep[], activeConnectors?: ConnectorProfile[]) => {
+      if (!steps.length) return;
+      let lastForegroundIndex = -1;
+      steps.forEach((step, idx) => {
+        if (step.stepType === 'direct_service_execution' && step.serviceAction?.openInForeground) {
+          lastForegroundIndex = idx;
+        }
+      });
+
+      let openedAnyForeground = false;
+      steps.forEach((step, idx) => {
+        window.setTimeout(() => {
+          if (step.stepType === 'ephemeral_setting' && step.settingChange) {
+            const outcome = applySettingMutation(step.settingChange);
+            if (outcome.hudKind) {
+              triggerEphemeralHUD(outcome.hudKind);
+            }
+          } else if (step.stepType === 'direct_service_execution' && step.serviceAction) {
+            const shouldOpenForeground = idx === lastForegroundIndex && step.serviceAction.openInForeground;
+            if (shouldOpenForeground) openedAnyForeground = true;
+            spawnOrUpdateTask(
+              { ...step.serviceAction, openInForeground: shouldOpenForeground },
+              activeConnectors,
+              { suppressOverlayChange: !shouldOpenForeground }
+            );
+          } else if (step.stepType === 'category_customization' && step.categoryMutation) {
+            const { operation, verb, newVerb } = step.categoryMutation;
+            if (operation === 'add' && verb) {
+              setCategories((prev) =>
+                prev.some((c) => c.verb.toLowerCase() === verb.toLowerCase())
+                  ? prev
+                  : [
+                      ...prev,
+                      {
+                        id: verb.toLowerCase().replace(/\s+/g, '-'),
+                        verb,
+                        samplePrompts: [`Start ${verb.toLowerCase()} session`],
+                        isCustom: true,
+                      },
+                    ]
+              );
+            } else if (operation === 'remove' && verb) {
+              setCategories((prev) => prev.filter((c) => c.verb.toLowerCase() !== verb.toLowerCase()));
+            } else if (operation === 'rename' && verb && newVerb) {
+              setCategories((prev) =>
+                prev.map((c) => (c.verb.toLowerCase() === verb.toLowerCase() ? { ...c, verb: newVerb } : c))
+              );
+            }
+          }
+
+          if (idx === steps.length - 1 && !openedAnyForeground) {
+            setOverlay('none');
+          }
+        }, idx * 160);
+      });
+    },
+    [applySettingMutation, spawnOrUpdateTask, triggerEphemeralHUD]
+  );
+
+  // Quietly evaluate situational proactive routine when battery <= 25% or returning home with active tasks (>= 3 min debounce)
+  useEffect(() => {
+    const returnedHome = prevOverlayForWhisperRef.current !== 'none' && overlay === 'none';
+    prevOverlayForWhisperRef.current = overlay;
+
+    if (overlay !== 'none' || dnd || !navigator.onLine) return;
+    const lowBatteryTrigger = !battery.charging && battery.level <= 25 && !settings.batterySaver;
+    const returningWithTasks = returnedHome && backgroundTasks.length > 0;
+    if (!lowBatteryTrigger && !returningWithTasks) return;
+
+    const now = Date.now();
+    if (now - lastProactiveCheckRef.current < 180_000) return;
+    lastProactiveCheckRef.current = now;
+
+    const started = performance.now();
+    void fetch('/api/os/proactive-routine', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        batteryLevel: battery.level,
+        charging: battery.charging,
+        localHour: new Date().getHours(),
+        nightShift: settings.nightShift,
+        batterySaver: settings.batterySaver,
+        activeTaskCount: backgroundTasks.length,
+      }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: ProactiveRoutineResponse | null) => {
+        if (!data) return;
+        recordTelemetry({
+          utterance: 'Proactive situational routine check',
+          endpoint: '/api/os/proactive-routine',
+          decisionRoute: `${data.model}:${data.routineId || 'none'}`,
+          confidence: data.confidence,
+          latencyMs: Math.round(performance.now() - started),
+          zeroOutputTokenSaved: true,
+          offlineHandled: false,
+        });
+        if (data.shouldSuggest && data.score >= 0.8 && data.confidence >= 0.86) {
+          setProactiveWhisper(data);
+        }
+      })
+      .catch(() => {
+        // Keep home screen silent on error
+      });
+  }, [
+    backgroundTasks.length,
+    battery.charging,
+    battery.level,
+    dnd,
+    overlay,
+    recordTelemetry,
+    settings.batterySaver,
+    settings.nightShift,
+  ]);
 
   const executePromptRef = useRef<
     (
@@ -479,10 +676,27 @@ export default function App() {
         return resolveValidOverlay(origin);
       };
 
-      // Direct actions execute silently & transparently with zero spoken or written feedback.
+      // Direct actions execute silently & transparently with zero spoken or written feedback
+      // (Eyes-Free Mode emits tactile [18] confirmation + concise voice cue).
       if (res.intentType === 'ephemeral_setting' && res.settingChange) {
         setBriefStatusReply('');
+        if (settings.eyesFreeMode) {
+          triggerHaptic([18]);
+        }
         const outcome = applySettingMutation(res.settingChange, res.ambientGradient);
+        if (res.settingChange.setting === 'eyes_free_mode') {
+          const turnedOn =
+            typeof res.settingChange.booleanValue === 'boolean'
+              ? res.settingChange.booleanValue
+              : !settings.eyesFreeMode;
+          triggerHaptic([18]);
+          void speakBrief(
+            turnedOn ? 'Eyes-Free Mode enabled. High contrast, large text, and voice narration active.' : 'Eyes-Free Mode off.',
+            { force: true }
+          );
+        } else if (settings.eyesFreeMode) {
+          void speakBrief(`Updated ${res.settingChange.setting.replace(/_/g, ' ')}.`, { force: true });
+        }
         if (outcome.openCatalog) {
           keyboardOriginOverlayRef.current = 'none';
           setOverlay('settings_catalog');
@@ -494,6 +708,84 @@ export default function App() {
             triggerEphemeralHUD(outcome.hudKind);
           }
         }
+        return;
+      }
+
+      // Compound Intent Macro Chains ("Harmonize" sequential 160ms stagger)
+      if (res.intentType === 'macro_execution' && res.macroSteps?.length) {
+        keyboardOriginOverlayRef.current = 'none';
+        setBriefStatusReply('');
+        triggerHaptic([18]);
+        executeMacroSteps(res.macroSteps, activeConnectors);
+        if (settings.eyesFreeMode) {
+          void speakBrief(`Running ${res.macroSteps.length} actions.`, { force: true });
+        }
+        return;
+      }
+
+      // Personal Memory Vault (save fact / semantic recall / open vault)
+      if (res.intentType === 'memory_vault' && res.memoryAction) {
+        keyboardOriginOverlayRef.current = 'none';
+        const { operation, title, content, query } = res.memoryAction;
+        if (operation === 'save' && content) {
+          addMemoryItem(title || 'Saved Memory', content, 'voice');
+          triggerHaptic([18]);
+          setBriefStatusReply(`Saved to Memory Vault: ${title || content.slice(0, 42)}`);
+          window.setTimeout(() => setBriefStatusReply(''), 3500);
+          if (settings.eyesFreeMode) {
+            void speakBrief(`Saved ${title || 'memory'} to Memory Vault.`, { force: true });
+          }
+          if (!keepCurrentOverlay) {
+            setOverlay('none');
+          }
+          return;
+        }
+        if (operation === 'query') {
+          const q = (query || originalUtterance).trim();
+          setMemoryInitialQuery(q);
+          setMemoryInitialResult(null);
+          setOverlay('memory_vault');
+          const started = performance.now();
+          void fetch('/api/os/memory/query', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              query: q,
+              items: memoryVault,
+              contacts: DEFAULT_CONTACTS,
+            }),
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data: MemoryQueryResponse | null) => {
+              if (!data) return;
+              setMemoryInitialResult(data);
+              recordTelemetry({
+                utterance: q,
+                endpoint: '/api/os/memory/query',
+                decisionRoute: data.model,
+                latencyMs: Math.round(performance.now() - started),
+                zeroOutputTokenSaved: false,
+                offlineHandled: false,
+              });
+              if ((settings.voiceReplies || settings.eyesFreeMode) && data.answer) {
+                void speakBrief(data.answer, { force: settings.eyesFreeMode });
+              }
+            })
+            .catch(() => {
+              // Handled gracefully inside overlay
+            });
+          return;
+        }
+        setOverlay('memory_vault');
+        return;
+      }
+
+      // Gemini Live Voice & Bilingual Interpreter launch
+      if (res.intentType === 'live_interpreter') {
+        keyboardOriginOverlayRef.current = 'none';
+        setBriefStatusReply('');
+        setLiveDirective(res.liveInterpreter ?? { sourceLanguage: 'English', targetLanguage: 'Spanish' });
+        setOverlay('live_interpreter');
         return;
       }
 
@@ -665,6 +957,27 @@ export default function App() {
           return;
         }
 
+        if (action === 'open_memory_vault') {
+          keyboardOriginOverlayRef.current = 'none';
+          setMemoryInitialQuery('');
+          setMemoryInitialResult(null);
+          setOverlay('memory_vault');
+          return;
+        }
+
+        if (action === 'open_live_interpreter') {
+          keyboardOriginOverlayRef.current = 'none';
+          setLiveDirective({ sourceLanguage: 'English', targetLanguage: 'Spanish' });
+          setOverlay('live_interpreter');
+          return;
+        }
+
+        if (action === 'open_telemetry') {
+          keyboardOriginOverlayRef.current = 'none';
+          setOverlay('telemetry');
+          return;
+        }
+
         if (action === 'switch_task') {
           if (backgroundTasks.length === 0) {
             setOverlay('running_actions');
@@ -699,8 +1012,11 @@ export default function App() {
         setAmbiguityPrompt(promptText);
         setAmbiguityOptions(res.ambiguityOptions);
         setOverlay('ambiguity');
-        if (settings.voiceReplies) {
-          void speakBrief(promptText);
+        if (settings.eyesFreeMode) {
+          triggerHaptic([25, 55, 25]);
+        }
+        if (settings.voiceReplies || settings.eyesFreeMode) {
+          void speakBrief(promptText, { force: settings.eyesFreeMode });
         }
         return;
       }
@@ -715,6 +1031,10 @@ export default function App() {
           setPendingUtteranceAfterAuth(originalUtterance);
           setOverlay('auth_modal');
           return;
+        }
+        if (settings.eyesFreeMode) {
+          triggerHaptic([18]);
+          void speakBrief(res.serviceAction.notificationText || res.serviceAction.title || 'Done.', { force: true });
         }
         spawnOrUpdateTask(res.serviceAction, activeConnectors);
         return;
@@ -808,19 +1128,25 @@ export default function App() {
       }
     },
     [
+      addMemoryItem,
       ambiguityOptions.length,
       applySettingMutation,
       backgroundTasks,
       cameraDirective,
       connectors,
+      executeMacroSteps,
       findMatchingBackgroundTask,
       groundedResult,
+      memoryVault,
       pauseForManualEdit,
       pendingAuthConnector,
+      recordTelemetry,
+      settings.eyesFreeMode,
       settings.voiceReplies,
       spawnOrUpdateTask,
       speakBrief,
       triggerEphemeralHUD,
+      triggerHaptic,
     ]
   );
 
@@ -847,6 +1173,26 @@ export default function App() {
       const controller = new AbortController();
       abortControllerRef.current = controller;
       const clientTimeoutId = window.setTimeout(() => controller.abort(), 25000);
+
+      const startedAt = performance.now();
+
+      // Hybrid Offline Local Kernel Fallback (< 15ms) when browser is offline
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const offlineRes = resolveOfflineCommand(trimmed, settings, memoryVault);
+        if (offlineRes) {
+          recordTelemetry({
+            utterance: trimmed,
+            endpoint: 'offline-local-kernel',
+            decisionRoute: offlineRes.decisionRoute,
+            confidence: 1,
+            latencyMs: Math.max(1, Math.round(performance.now() - startedAt)),
+            zeroOutputTokenSaved: true,
+            offlineHandled: true,
+          });
+          handleApplyResult(offlineRes, trimmed, keepCurrentOverlay, effectiveConnectors);
+          return;
+        }
+      }
 
       setResolvingUtterance(trimmed);
       setTextDraft(trimmed);
@@ -884,6 +1230,7 @@ export default function App() {
                 surfaceType,
               })),
               mediaCatalog: DEFAULT_MEDIA_CATALOG,
+              memoryVault,
             },
           }),
         });
@@ -896,10 +1243,51 @@ export default function App() {
         }
         const data = (await response.json()) as OSInterpretationResult;
         if (mySeq !== requestSeqRef.current) return;
+
+        const route = data.decisionRoute || '';
+        const zeroTokenSaved =
+          route.startsWith('gemini-decision-2') &&
+          !route.includes('->gemini-3.5') &&
+          !route.includes('->gemini-helium');
+
+        recordTelemetry({
+          utterance: trimmed,
+          endpoint: '/api/os/interpret',
+          decisionRoute: route || data.intentType,
+          confidence: data.decisionConfidence,
+          interactionId: data.interactionId,
+          latencyMs: Math.round(performance.now() - startedAt),
+          zeroOutputTokenSaved: zeroTokenSaved,
+          offlineHandled: false,
+        });
+
         handleApplyResult(data, trimmed, keepCurrentOverlay, effectiveConnectors);
       } catch (err: unknown) {
         if (mySeq !== requestSeqRef.current) return;
-        if ((err as { name?: string })?.name === 'AbortError') {
+        const isAbort = (err as { name?: string })?.name === 'AbortError';
+
+        // Seamless Hybrid Offline Kernel fallback on network/fetch outage
+        if (!isAbort) {
+          const offlineRes = resolveOfflineCommand(trimmed, settings, memoryVault);
+          if (offlineRes) {
+            recordTelemetry({
+              utterance: trimmed,
+              endpoint: 'offline-local-kernel',
+              decisionRoute: offlineRes.decisionRoute,
+              confidence: 1,
+              latencyMs: Math.max(1, Math.round(performance.now() - startedAt)),
+              zeroOutputTokenSaved: true,
+              offlineHandled: true,
+            });
+            handleApplyResult(offlineRes, trimmed, keepCurrentOverlay, effectiveConnectors);
+            return;
+          }
+        }
+
+        if (settings.eyesFreeMode) {
+          triggerHaptic([45, 70, 45]);
+        }
+        if (isAbort) {
           setBriefStatusReply('Request cancelled or timed out');
           window.setTimeout(() => setBriefStatusReply(''), 3000);
         } else {
@@ -932,9 +1320,12 @@ export default function App() {
       connectors,
       dnd,
       handleApplyResult,
+      memoryVault,
       previousInteractionId,
+      recordTelemetry,
       setLiveTranscript,
       settings,
+      triggerHaptic,
       userLocation,
       volume,
     ]
@@ -1399,7 +1790,40 @@ export default function App() {
                 showDate={settings.showDate}
               />
 
-              {/* FUTURISTIC HARMONIC ACTION BUTTON: Placed directly below the clock */}
+              {/* Whisper-Quiet 1-Line Proactive Routine (only when confidence >= 0.86 and !dnd) */}
+              {!dnd &&
+                proactiveWhisper?.shouldSuggest &&
+                proactiveWhisper.confidence >= 0.86 &&
+                proactiveWhisper.label && (
+                  <div className="mt-3 flex items-center justify-center gap-2 max-w-xs animate-fade-up">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const whisper = proactiveWhisper;
+                        setProactiveWhisper(null);
+                        triggerHaptic([18]);
+                        if (whisper.routineId === 'resume_active_ride') {
+                          setOverlay('running_actions');
+                        } else if (whisper.macroSteps?.length) {
+                          executeMacroSteps(whisper.macroSteps, connectors);
+                        }
+                      }}
+                      className="text-xs font-light text-white/48 hover:text-white/90 truncate transition"
+                    >
+                      {proactiveWhisper.label}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProactiveWhisper(null)}
+                      aria-label="Dismiss routine suggestion"
+                      className="p-0.5 text-white/25 hover:text-white/70 transition shrink-0"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+
+              {/* FUTURISTIC HARMONIC ACTION BUTTON: Placed directly below the clock (zero borders / zero rings) */}
               <div className="mt-10 flex flex-col items-center justify-center">
                 <button
                   type="button"
@@ -1411,12 +1835,12 @@ export default function App() {
                     startManualCapture();
                   }}
                   aria-label="Activate Armonía"
-                  className="group relative w-24 h-24 rounded-full flex items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-sky-300/60 transition-transform duration-300 hover:scale-105 active:scale-95"
+                  className="group relative w-24 h-24 rounded-full flex items-center justify-center outline-none transition-transform duration-300 hover:scale-105 active:scale-95"
                 >
                 {/* Expanding harmonic wave ripple inviting interaction */}
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 rounded-full border border-sky-200/25 animate-armonia-ripple"
+                  className="pointer-events-none absolute inset-0 rounded-full bg-sky-200/[0.07] animate-armonia-ripple"
                 />
 
                 {/* Ambient soft lunar core luminescence */}
@@ -1465,7 +1889,7 @@ export default function App() {
                 {/* Translucent obsidian glass portal core */}
                 <span
                   aria-hidden="true"
-                  className="relative w-full h-full rounded-full bg-gradient-to-b from-white/[0.10] via-white/[0.04] to-white/[0.02] backdrop-blur-2xl ring-1 ring-inset ring-white/20 group-hover:ring-sky-200/45 shadow-[0_8px_32px_rgba(0,0,0,0.45),0_0_28px_rgba(148,210,255,0.14)] transition-all duration-300"
+                  className="relative w-full h-full rounded-full bg-gradient-to-b from-white/[0.11] via-white/[0.04] to-white/[0.02] backdrop-blur-2xl shadow-[0_8px_32px_rgba(0,0,0,0.45),0_0_28px_rgba(148,210,255,0.16)] group-hover:shadow-[0_8px_36px_rgba(0,0,0,0.5),0_0_34px_rgba(186,230,253,0.28)] transition-all duration-300"
                 />
               </button>
             </div>
@@ -1912,6 +2336,17 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  setMemoryInitialQuery('');
+                  setMemoryInitialResult(null);
+                  setOverlay('memory_vault');
+                }}
+                className="py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
+              >
+                Memory
+              </button>
+              <button
+                type="button"
                 onClick={() => setOverlay('settings_catalog')}
                 className="py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
               >
@@ -2129,12 +2564,67 @@ export default function App() {
           <CameraOverlay
             launchDirective={cameraDirective}
             speechLanguage={settings.speechLanguage}
+            eyesFreeMode={settings.eyesFreeMode}
             onTriggerHaptic={triggerHaptic}
             onSpeakText={(text) => speakBrief(text, { force: true })}
+            onSaveToMemory={(title, content) => addMemoryItem(title, content, 'camera')}
             onClose={() => {
               setCameraDirective(null);
               setOverlay('none');
             }}
+          />
+        )}
+
+        {/* OVERLAY 2E: PERSONAL MEMORY VAULT (GEMINI EMBEDDING 2 SEMANTIC RECALL) */}
+        {overlay === 'memory_vault' && (
+          <MemoryVaultOverlay
+            items={memoryVault}
+            contacts={DEFAULT_CONTACTS}
+            backgroundColor={backgroundColor}
+            initialQuery={memoryInitialQuery}
+            initialResult={memoryInitialResult}
+            onAddItem={addMemoryItem}
+            onDeleteItem={deleteMemoryItem}
+            onQueryLogged={(q, res, latencyMs) =>
+              recordTelemetry({
+                utterance: q,
+                endpoint: '/api/os/memory/query',
+                decisionRoute: res.model,
+                latencyMs,
+                zeroOutputTokenSaved: false,
+                offlineHandled: false,
+              })
+            }
+            onExecuteServiceAction={(action) => spawnOrUpdateTask(action, connectors)}
+            onClose={() => {
+              setMemoryInitialQuery('');
+              setMemoryInitialResult(null);
+              setOverlay('none');
+            }}
+          />
+        )}
+
+        {/* OVERLAY 2F: GEMINI LIVE VOICE & BILINGUAL INTERPRETER */}
+        {overlay === 'live_interpreter' && (
+          <LiveInterpreterOverlay
+            backgroundColor={backgroundColor}
+            initialSourceLang={liveDirective?.sourceLanguage || 'English'}
+            initialTargetLang={liveDirective?.targetLanguage || 'Spanish'}
+            onRecordTelemetry={recordTelemetry}
+            onClose={() => {
+              setLiveDirective(null);
+              setOverlay('none');
+            }}
+          />
+        )}
+
+        {/* OVERLAY 2G: VOICE-SUMMONED KERNEL TELEMETRY OVERLAY */}
+        {overlay === 'telemetry' && (
+          <KernelTelemetryOverlay
+            backgroundColor={backgroundColor}
+            entries={telemetryLog}
+            activeInteractionId={previousInteractionId}
+            onClose={() => setOverlay('none')}
           />
         )}
 

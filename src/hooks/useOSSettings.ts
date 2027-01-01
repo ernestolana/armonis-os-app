@@ -100,6 +100,8 @@ function loadPersistedSettings(): OSSettingsState {
         typeof parsed.keyboardNumbersRow === 'boolean'
           ? parsed.keyboardNumbersRow
           : DEFAULT_OS_SETTINGS.keyboardNumbersRow,
+      eyesFreeMode:
+        typeof parsed.eyesFreeMode === 'boolean' ? parsed.eyesFreeMode : DEFAULT_OS_SETTINGS.eyesFreeMode,
       // Always start with screen flashlight off so a reload never blinds the user
       flashlight: false,
     };
@@ -252,17 +254,17 @@ export function useOSSettings() {
   }, [settings.keepScreenAwake]);
 
   const triggerHaptic = useCallback(
-    (durationMs = 12) => {
-      if (!settings.haptics) return;
+    (pattern: number | number[] = 12) => {
+      if (!settings.haptics && !settings.eyesFreeMode) return;
       try {
         if (typeof navigator.vibrate === 'function') {
-          navigator.vibrate(durationMs);
+          navigator.vibrate(pattern);
         }
       } catch {
         // Ignore unsupported vibration
       }
     },
-    [settings.haptics]
+    [settings.eyesFreeMode, settings.haptics]
   );
 
   const updateSettings = useCallback((updater: (prev: OSSettingsState) => OSSettingsState) => {
@@ -453,6 +455,23 @@ export function useOSSettings() {
             };
           case 'flashlight':
             return { ...prev, flashlight: typeof booleanValue === 'boolean' ? booleanValue : !prev.flashlight };
+          case 'eyes_free_mode': {
+            const enable = typeof booleanValue === 'boolean' ? booleanValue : !prev.eyesFreeMode;
+            if (enable) {
+              return {
+                ...prev,
+                eyesFreeMode: true,
+                textScale: 'large',
+                highContrast: true,
+                voiceReplies: true,
+                haptics: true,
+              };
+            }
+            return {
+              ...prev,
+              eyesFreeMode: false,
+            };
+          }
           default:
             return prev;
         }

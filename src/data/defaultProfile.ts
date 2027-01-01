@@ -3,7 +3,27 @@ import type {
   ConnectorProfile,
   ContactAffinity,
   MediaCatalogItem,
+  MemoryVaultItem,
 } from '../../shared/types';
+
+export const MEMORY_VAULT_STORAGE_KEY = 'armonia_memory_vault_v1';
+
+export const DEFAULT_MEMORY_VAULT: MemoryVaultItem[] = [
+  {
+    id: 'mem-flight-pass',
+    title: 'Flight Boarding Pass',
+    content: 'Flight LA-1482 to Quito, Gate B14, Boarding 18:40, Seat 07A',
+    source: 'preset',
+    createdAt: 1735689600000,
+  },
+  {
+    id: 'mem-studio-wifi',
+    title: 'Studio Wi-Fi & Door Code',
+    content: 'Network: Armonia-Lab-5G, Wi-Fi code: Andes2027, Entry keypad: 4820',
+    source: 'preset',
+    createdAt: 1735693200000,
+  },
+];
 
 export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
   {
@@ -12,6 +32,7 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
     samplePrompts: [
       "Tell my girlfriend I'm coming in 30 minutes",
       'Send a quick check-in to Carlos',
+      'Start live interpreter',
     ],
   },
   {
@@ -66,12 +87,16 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
       'Scan document with camera',
       'Latest news on solid-state batteries',
       'Summarize https://ai.google.dev',
+      'Show kernel telemetry',
     ],
   },
   {
     id: 'plan',
     verb: 'Plan',
     samplePrompts: [
+      'Heading home: dim screen, Night Shift on, and text Sofia my ETA',
+      'What gate is my flight?',
+      'Show my memory vault',
       'Add category Meditate',
       'Background color to obsidian',
     ],

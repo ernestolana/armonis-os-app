@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUp,
+  BookmarkPlus,
   Camera,
   Check,
   Copy,
@@ -36,8 +37,10 @@ import type {
 interface CameraOverlayProps {
   launchDirective: CameraLaunchDirective;
   speechLanguage: SpeechLanguageCode;
-  onTriggerHaptic: (durationMs?: number) => void;
+  eyesFreeMode?: boolean;
+  onTriggerHaptic: (pattern?: number | number[]) => void;
   onSpeakText: (text: string) => Promise<void>;
+  onSaveToMemory?: (title: string, content: string) => void;
   onClose: () => void;
 }
 
@@ -206,8 +209,10 @@ async function resizeUploadedFileToFrame(file: File): Promise<{
 export const CameraOverlay: React.FC<CameraOverlayProps> = ({
   launchDirective,
   speechLanguage: _speechLanguage,
+  eyesFreeMode = false,
   onTriggerHaptic,
   onSpeakText,
+  onSaveToMemory,
   onClose,
 }) => {
   void _speechLanguage;
@@ -249,6 +254,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
   const [visionError, setVisionError] = useState<string>('');
   const [questionDraft, setQuestionDraft] = useState<string>(launchDirective.initialPrompt || '');
   const [copiedFlag, setCopiedFlag] = useState<boolean>(false);
+  const [savedMemoryFlag, setSavedMemoryFlag] = useState<boolean>(false);
   const [isListeningQuestion, setIsListeningQuestion] = useState<boolean>(false);
 
   const inFlightAnalysisRef = useRef<boolean>(false);
@@ -379,7 +385,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
     async (
       analysisMode: VisionAnalysisMode,
       frames: VisionFrameInput[],
-      opts?: { question?: string; isLiveOverlay?: boolean; previousAnswer?: string }
+      opts?: { question?: string; isLiveOverlay?: boolean; previousAnswer?: string; autoSpeak?: boolean }
     ) => {
       if (!frames.length || inFlightAnalysisRef.current) return;
       inFlightAnalysisRef.current = true;
@@ -408,16 +414,73 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
         } else {
           setVisionResult(data);
         }
+        if (opts?.autoSpeak || eyesFreeMode) {
+          const toSpeak = data.translatedText || data.answer || data.extractedText || '';
+          if (toSpeak) {
+            void onSpeakText(toSpeak);
+          }
+        }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Vision request failed';
         setVisionError(msg);
+        if (eyesFreeMode) {
+          onTriggerHaptic([45, 70, 45]);
+        }
       } finally {
         inFlightAnalysisRef.current = false;
         setIsAnalyzing(false);
       }
     },
-    [targetLanguage]
+    [eyesFreeMode, onSpeakText, onTriggerHaptic, targetLanguage]
   );
+
+  const handleSaveResultToMemory = useCallback(
+    (result: VisionAnalysisResponse | null) => {
+      if (!result || !onSaveToMemory) return;
+      const content = (result.extractedText || result.translatedText || result.answer || '').trim();
+      if (!content) return;
+      const title = (result.title || 'Camera Capture').trim();
+      onSaveToMemory(title, content);
+      onTriggerHaptic([18]);
+      setSavedMemoryFlag(true);
+      window.setTimeout(() => setSavedMemoryFlag(false), 2200);
+    },
+    [onSaveToMemory, onTriggerHaptic]
+  );
+
+  // 1-tap Eyes-Free accessibility scene narration: captures frame, detects signage/text/obstacles, reads aloud
+  const handleNarrateSceneAloud = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || !cameraReady || inFlightAnalysisRef.current) return;
+    const captured = captureFrameFromVideoElement(
+      video,
+      MAX_CAPTURE_WIDTH,
+      facingMode === 'user',
+      zoom
+    );
+    if (!captured) return;
+    onTriggerHaptic([18]);
+    setShutterFlash(true);
+    window.setTimeout(() => setShutterFlash(false), 180);
+
+    const item: CapturedMediaItem = {
+      id: `narrate-${Date.now()}`,
+      kind: 'photo',
+      previewUrl: captured.dataUrl,
+      thumbUrl: captured.dataUrl,
+      frames: [captured.frame],
+      capturedAt: Date.now(),
+    };
+    setGallery((prev) => [item, ...prev].slice(0, 10));
+    setVisionResult(null);
+    setVisionError('');
+    setActiveCapture(item);
+    void runVisionRequest('ask', item.frames, {
+      question:
+        'For an eyes-free accessibility user, concisely describe what is directly ahead in 2 short sentences: call out any visible signage, text, doorways, steps, or obstacles.',
+      autoSpeak: true,
+    });
+  }, [cameraReady, facingMode, onTriggerHaptic, runVisionRequest, zoom]);
 
   // Capture a still photo from the live viewfinder
   const capturePhotoNow = useCallback(
@@ -1032,6 +1095,26 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                     )}
                   </div>
                   <div className="flex items-center gap-2.5 shrink-0">
+                    {onSaveToMemory && (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveResultToMemory(visionResult)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-[11px] font-light text-white/85 hover:text-white transition"
+                        aria-label="Save to Memory Vault"
+                      >
+                        {savedMemoryFlag ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-300" />
+                            <span>Saved</span>
+                          </>
+                        ) : (
+                          <>
+                            <BookmarkPlus className="w-3.5 h-3.5" />
+                            <span>Save to Memory</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
@@ -1276,6 +1359,21 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                   </span>
                   {liveTranslation && (
                     <div className="flex items-center gap-2.5">
+                      {onSaveToMemory && (
+                        <button
+                          type="button"
+                          onClick={() => handleSaveResultToMemory(liveTranslation)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.08] text-[10px] font-light text-white/85 hover:text-white transition"
+                          aria-label="Save translation to Memory Vault"
+                        >
+                          {savedMemoryFlag ? (
+                            <Check className="w-3 h-3 text-emerald-300" />
+                          ) : (
+                            <BookmarkPlus className="w-3 h-3" />
+                          )}
+                          <span>{savedMemoryFlag ? 'Saved' : 'Save'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() =>
@@ -1353,7 +1451,26 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
 
           {/* Bottom Mode Selector + Shutter Bar */}
           <div className="relative z-20 shrink-0 px-5 sm:px-6 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/90 via-black/65 to-transparent space-y-4 sm:space-y-5">
-            {/* 4 Minimalist Camera Modes */}
+            {/* 1-Tap Borderless Narrate Scene Aloud Accessibility Action */}
+            {cameraReady && !isRecording && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={handleNarrateSceneAloud}
+                  disabled={isAnalyzing}
+                  className={`inline-flex items-center gap-2 rounded-full transition disabled:opacity-45 ${
+                    eyesFreeMode
+                      ? 'px-5 py-2.5 bg-white/[0.16] hover:bg-white/[0.24] text-sm font-normal text-white'
+                      : 'px-3.5 py-1.5 bg-white/[0.06] hover:bg-white/[0.12] text-[11px] font-light text-white/80 hover:text-white'
+                  }`}
+                >
+                  <Volume2 className="w-4 h-4 text-sky-200" />
+                  <span>{isAnalyzing ? 'Narrating scene...' : 'Narrate Scene Aloud'}</span>
+                </button>
+              </div>
+            )}
+
+            {/* 4 Minimalist Camera Modes (Zero Borders) */}
             <div className="flex items-center justify-center gap-5">
               {(
                 [
@@ -1374,7 +1491,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                   }}
                   className={`text-[11px] font-light tracking-widest uppercase pb-1 transition ${
                     mode === tab.id
-                      ? 'text-white border-b border-white'
+                      ? 'text-white underline underline-offset-4 decoration-white/80'
                       : 'text-white/45 hover:text-white/80'
                   }`}
                 >
@@ -1411,7 +1528,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                 </button>
               )}
 
-              {/* Center: Shutter / Record / Live Translate Button */}
+              {/* Center: Shutter / Record / Live Translate Button (Borderless Halo) */}
               <button
                 type="button"
                 onClick={handleShutterPress}
@@ -1427,7 +1544,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                         ? 'Capture and ask Gemini'
                         : 'Take photo'
                 }
-                className="relative w-[74px] h-[74px] rounded-full p-1.5 ring-2 ring-white/80 flex items-center justify-center transition-transform active:scale-95 disabled:opacity-40"
+                className="relative w-[74px] h-[74px] rounded-full p-2 bg-white/[0.16] flex items-center justify-center transition-transform active:scale-95 disabled:opacity-40"
               >
                 {mode === 'video' ? (
                   <span
