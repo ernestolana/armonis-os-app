@@ -26,6 +26,7 @@ import type {
   ConnectorProfile,
   EphemeralSettingMutation,
   GroundedResponsePayload,
+  MapEmbedMode,
   OSInterpretationResult,
   OSSettingKey,
   ServiceExecutionDirective,
@@ -187,7 +188,7 @@ export default function App() {
   const [ambiguityOptions, setAmbiguityOptions] = useState<AmbiguityOption[]>([]);
   const [ambiguityPrompt, setAmbiguityPrompt] = useState<string>('');
   const [groundedResult, setGroundedResult] = useState<GroundedResponsePayload | null>(null);
-  const [mapEmbedMode, setMapEmbedMode] = useState<'place' | 'directions'>('place');
+  const [mapEmbedMode, setMapEmbedMode] = useState<MapEmbedMode>('place');
   const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(null);
   const [previousInteractionId, setPreviousInteractionId] = useState<string | undefined>(undefined);
 
@@ -293,6 +294,7 @@ export default function App() {
         surfaceType: action.surfaceType,
         payload: {
           destination: action.destination || DEFAULT_HOME_ADDRESS,
+          mapMode: action.mapMode || 'place',
           recipientName: action.recipientName || '',
           messageBody: action.messageBody || '',
           mediaTitle: action.mediaTitle || DEFAULT_MEDIA_CATALOG[0].title,
@@ -307,7 +309,7 @@ export default function App() {
         setForegroundTaskId(id);
         setShowVideoControls(false);
         setIsVideoMutedFallback(false);
-        setMapEmbedMode('place');
+        setMapEmbedMode(action.mapMode || 'place');
         setOverlay('foreground_task');
       } else {
         setOverlay('none');
@@ -436,6 +438,12 @@ export default function App() {
         const match = findMatchingBackgroundTask(res.targetForegroundQuery || originalUtterance);
         if (match) {
           setForegroundTaskId(match.id);
+          if (match.surfaceType === 'map') {
+            const savedMode = String(match.payload.mapMode || 'place');
+            setMapEmbedMode(
+              savedMode === 'directions' || savedMode === 'search' ? savedMode : 'place'
+            );
+          }
           setOverlay('foreground_task');
         } else {
           setOverlay('none');
@@ -516,7 +524,7 @@ export default function App() {
       const mySeq = ++requestSeqRef.current;
       const controller = new AbortController();
       abortControllerRef.current = controller;
-      const clientTimeoutId = window.setTimeout(() => controller.abort(), 12000);
+      const clientTimeoutId = window.setTimeout(() => controller.abort(), 25000);
 
       setResolvingUtterance(trimmed);
       setTextDraft(trimmed);
@@ -893,6 +901,12 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         setForegroundTaskId(task.id);
+                        if (task.surfaceType === 'map') {
+                          const savedMode = String(task.payload.mapMode || 'place');
+                          setMapEmbedMode(
+                            savedMode === 'directions' || savedMode === 'search' ? savedMode : 'place'
+                          );
+                        }
                         setOverlay('foreground_task');
                       }}
                       className="flex items-center gap-3 min-w-0 flex-1 text-left"
@@ -1323,15 +1337,16 @@ export default function App() {
           <GroundedResultOverlay
             backgroundColor={backgroundColor}
             payload={groundedResult}
-            onOpenPlaceOnMap={(placeName) =>
+            onOpenPlaceOnMap={(placeName, mode = 'place') =>
               spawnOrUpdateTask({
                 connectorId: 'google-maps',
                 categoryVerb: 'Move',
                 surfaceType: 'map',
                 openInForeground: true,
-                title: placeName,
+                title: mode === 'directions' ? `Directions to ${placeName}` : placeName,
                 notificationText: `${placeName} • Active on Google Maps`,
                 destination: placeName,
+                mapMode: mode,
               })
             }
             onClose={() => setOverlay('none')}
@@ -1375,8 +1390,9 @@ export default function App() {
                       surfaceType: opt.surfaceType,
                       openInForeground: opt.openInForeground,
                       title: opt.label,
-                      notificationText: `${opt.label} • Active in background`,
+                      notificationText: `${opt.label} • Active`,
                       destination: opt.destination || DEFAULT_HOME_ADDRESS,
+                      mapMode: opt.mapMode || (opt.surfaceType === 'map' ? 'directions' : undefined),
                       mediaTitle: opt.mediaTitle,
                       mediaStreamUrl: opt.mediaStreamUrl,
                     })
@@ -1542,12 +1558,12 @@ export default function App() {
                             type="button"
                             onClick={() => setMapEmbedMode('place')}
                             className={`px-2.5 py-1 rounded-lg text-[11px] font-light transition ${
-                              mapEmbedMode === 'place'
+                              mapEmbedMode === 'place' || mapEmbedMode === 'search'
                                 ? 'bg-white text-[#0b0e18]'
                                 : 'bg-white/[0.06] text-white/60 hover:text-white/90'
                             }`}
                           >
-                            Place
+                            {mapEmbedMode === 'search' ? 'Search' : 'Place'}
                           </button>
                           <button
                             type="button"
@@ -1570,21 +1586,27 @@ export default function App() {
                         loading="lazy"
                         allowFullScreen
                         referrerPolicy="no-referrer-when-downgrade"
-                        src={
-                          mapEmbedMode === 'directions'
-                            ? `https://www.google.com/maps/embed/v1/directions?key=${encodeURIComponent(
-                                mapsApiKey
-                              )}&origin=${encodeURIComponent(
-                                userLocation
-                                  ? `${userLocation.latitude},${userLocation.longitude}`
-                                  : DEFAULT_HOME_ADDRESS
-                              )}&destination=${encodeURIComponent(
-                                String(activeForegroundTask.payload.destination)
-                              )}`
-                            : `https://www.google.com/maps/embed/v1/place?key=${encodeURIComponent(
-                                mapsApiKey
-                              )}&q=${encodeURIComponent(String(activeForegroundTask.payload.destination))}`
-                        }
+                        src={(() => {
+                          const dest = String(activeForegroundTask.payload.destination || DEFAULT_HOME_ADDRESS);
+                          if (mapEmbedMode === 'directions') {
+                            const origin = userLocation
+                              ? `${userLocation.latitude},${userLocation.longitude}`
+                              : dest === DEFAULT_HOME_ADDRESS
+                                ? 'Parque Montalvo, Ambato, Ecuador'
+                                : DEFAULT_HOME_ADDRESS;
+                            return `https://www.google.com/maps/embed/v1/directions?key=${encodeURIComponent(
+                              mapsApiKey
+                            )}&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(dest)}&mode=driving`;
+                          }
+                          if (mapEmbedMode === 'search') {
+                            return `https://www.google.com/maps/embed/v1/search?key=${encodeURIComponent(
+                              mapsApiKey
+                            )}&q=${encodeURIComponent(dest)}`;
+                          }
+                          return `https://www.google.com/maps/embed/v1/place?key=${encodeURIComponent(
+                            mapsApiKey
+                          )}&q=${encodeURIComponent(dest)}`;
+                        })()}
                       />
                     ) : (
                       <iframe
@@ -1599,7 +1621,11 @@ export default function App() {
                     <div className="p-4 text-xs font-light text-white/75 flex items-center justify-between gap-3">
                       <span className="truncate">{String(activeForegroundTask.payload.destination)}</span>
                       <span className="text-white/95 shrink-0">
-                        {mapEmbedMode === 'directions' ? 'Live route' : '12 min'}
+                        {mapEmbedMode === 'directions'
+                          ? 'Live driving route'
+                          : mapEmbedMode === 'search'
+                            ? 'Nearby results'
+                            : 'Google Maps'}
                       </span>
                     </div>
                   </div>
@@ -1614,6 +1640,19 @@ export default function App() {
                     </div>
                     <div className="w-full bg-white/10 h-1 rounded-full overflow-hidden">
                       <div className="bg-white/80 h-full w-2/3 animate-pulse" />
+                    </div>
+                  </div>
+                ) : activeForegroundTask.surfaceType === 'message' ? (
+                  <div className="my-auto p-6 rounded-3xl bg-white/[0.04] space-y-4">
+                    <div className="flex items-center justify-between text-xs font-light text-white/55">
+                      <span>To {String(activeForegroundTask.payload.recipientName || 'Contact')}</span>
+                      <span className="text-emerald-200/80">Delivered</span>
+                    </div>
+                    <div className="text-xl font-extralight text-white/95 leading-relaxed">
+                      &ldquo;{String(activeForegroundTask.payload.messageBody || activeForegroundTask.statusText)}&rdquo;
+                    </div>
+                    <div className="text-[11px] font-light text-white/40">
+                      Sent silently via {activeForegroundTask.serviceName}
                     </div>
                   </div>
                 ) : (

@@ -132,6 +132,8 @@ export interface EphemeralSettingMutation {
   booleanValue?: boolean;
 }
 
+export type MapEmbedMode = 'place' | 'directions' | 'search';
+
 export interface ServiceExecutionDirective {
   connectorId: string;
   categoryVerb: string;
@@ -140,6 +142,7 @@ export interface ServiceExecutionDirective {
   title: string;
   notificationText: string;
   destination?: string;
+  mapMode?: MapEmbedMode;
   recipientName?: string;
   messageBody?: string;
   mediaTitle?: string;
@@ -155,6 +158,7 @@ export interface AmbiguityOption {
   surfaceType: SurfaceType;
   openInForeground: boolean;
   destination?: string;
+  mapMode?: MapEmbedMode;
   mediaTitle?: string;
   mediaStreamUrl?: string;
 }
@@ -176,6 +180,15 @@ export interface GroundedPlaceResult {
   reviewSnippets?: string[];
 }
 
+export interface YouTubeVideoOption {
+  videoId: string;
+  title: string;
+  channel: string;
+  thumbnailUrl: string;
+  duration?: string;
+  views?: string;
+}
+
 export interface GroundedResponsePayload {
   kind: 'search' | 'maps' | 'url_context' | 'youtube';
   title: string;
@@ -183,6 +196,9 @@ export interface GroundedResponsePayload {
   sources?: GroundedSourceLink[];
   places?: GroundedPlaceResult[];
   youtubeVideoId?: string;
+  youtubeVideos?: YouTubeVideoOption[];
+  youtubeDirectPlay?: boolean;
+  fallbackNotice?: string;
 }
 
 export interface SemanticSettingMatch {

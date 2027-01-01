@@ -6,10 +6,11 @@ import type {
   OSInterpretationResult,
   OSSettingKey,
   SemanticSettingMatch,
+  YouTubeVideoOption,
 } from '../shared/types.js';
 import { ALL_SETTING_KEYS, OS_SETTINGS_CATALOG } from '../shared/settingsCatalog.js';
 
-const DEPRECATED_MODEL_RE = /^(gemini-(1\.5|2\.0|2\.5|4-argon)|gemini-3\.5-transcribe)/i;
+const DEPRECATED_MODEL_RE = /^(gemini-(1\.5|2\.0|2\.5|4-argon)|gemini-3\.5-transcribe|gemini-3\.8-flash-tts$)/i;
 
 function resolveSafeModel(envValue: string | undefined, fallback: string): string {
   const trimmed = envValue?.trim();
@@ -20,10 +21,14 @@ function resolveSafeModel(envValue: string | undefined, fallback: string): strin
 }
 
 // 100% Free-Tier current Gemini API models (no deprecated or paid-only models)
+// Always keep fast gemini-3.5-flash-lite as primary even if legacy env vars set gemini-helium as primary.
+const rawPrimary = resolveSafeModel(process.env.GEMINI_PRIMARY_MODEL, 'gemini-3.5-flash-lite');
+const rawEscalation = resolveSafeModel(process.env.GEMINI_FALLBACK_MODEL, 'gemini-helium');
+
 export const FREE_TIER_MODELS = {
   decision: resolveSafeModel(process.env.GEMINI_DECISION_MODEL, 'gemini-decision-2'),
-  primary: resolveSafeModel(process.env.GEMINI_PRIMARY_MODEL, 'gemini-3.5-flash-lite'),
-  escalation: resolveSafeModel(process.env.GEMINI_FALLBACK_MODEL, 'gemini-helium'),
+  primary: rawPrimary === 'gemini-helium' ? 'gemini-3.5-flash-lite' : rawPrimary,
+  escalation: rawEscalation === 'gemini-3.5-flash-lite' ? 'gemini-helium' : rawEscalation,
   transcribe: resolveSafeModel(process.env.GEMINI_TRANSCRIBE_MODEL, 'gemini-transcribe-1'),
   tts: resolveSafeModel(process.env.GEMINI_TTS_MODEL, 'gemini-3.8-flash-lite-tts'),
   embedding: resolveSafeModel(process.env.GEMINI_EMBEDDING_MODEL, 'gemini-embedding-2'),
@@ -39,12 +44,22 @@ let cachedV1Client: GoogleGenAI | null = null;
 let cachedDecisionsClient: GoogleGenAI | null = null;
 let cachedAudioClient: GoogleGenAI | null = null;
 
+function isUsableApiKey(val: string | undefined): val is string {
+  if (!val) return false;
+  const trimmed = val.trim();
+  if (trimmed.length < 15) return false;
+  if (/^(MY_|YOUR_|REPLACE_|PLACEHOLDER|TODO)/i.test(trimmed)) return false;
+  return true;
+}
+
 function requireApiKey(): string {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is missing on the server. Set it in .env or Cloud Run / App Hosting secrets.');
+  const candidates = [process.env.GEMINI_API_KEY, process.env.API_KEY];
+  for (const candidate of candidates) {
+    if (isUsableApiKey(candidate)) {
+      return candidate.trim();
+    }
   }
-  return apiKey;
+  throw new Error('GEMINI_API_KEY is missing or invalid on the server. Set it in .env or Cloud Run / App Hosting secrets.');
 }
 
 /**
@@ -146,6 +161,7 @@ interface DecisionRoutingResult {
     | 'foreground_summon'
     | 'category_customization'
     | 'maps_discovery'
+    | 'youtube_media'
     | 'web_grounding'
     | 'service_action';
   confidence: number;
@@ -309,10 +325,12 @@ async function classifyWithDecision2(
                 'Explicitly asking to show, open, view, or bring forward a currently running background task such as a ride, map, or video.',
               maps_discovery:
                 'Discovering local real-world places, nearby restaurants, cafes, pharmacies, parks, hotels, or venue recommendations (NOT "I want to go home" or hailing a ride).',
+              youtube_media:
+                'Searching for, playing, or watching a video, music stream, tutorial, or channel on YouTube (NOT local demo films Blue Forest Tales or Cosmos Odyssey).',
               web_grounding:
-                'Asking factual knowledge questions, current news, live weather, science explanations, or summarizing a public web URL or YouTube link.',
+                'Asking factual knowledge questions, current news, live weather, science explanations, or summarizing a public web URL.',
               service_action:
-                'Invoking a personal service: sending a message to a contact, navigating home ("I want to go home"), hailing a ride, watching a demo movie, taking notes, or contextual follow-up refinement.',
+                'Invoking a personal service: sending a message to a contact, navigating home ("I want to go home"), hailing a ride, watching demo films (Blue Forest Tales, Cosmos Odyssey), taking notes, or contextual follow-up refinement.',
             },
           },
           needs_helium: {
@@ -328,7 +346,7 @@ async function classifyWithDecision2(
           },
         },
       }),
-      4500,
+      3500,
       'Gemini Decisions API'
     )
   );
@@ -344,6 +362,7 @@ async function classifyWithDecision2(
     routeAnswer.choice === 'foreground_summon' ||
     routeAnswer.choice === 'category_customization' ||
     routeAnswer.choice === 'maps_discovery' ||
+    routeAnswer.choice === 'youtube_media' ||
     routeAnswer.choice === 'web_grounding' ||
     routeAnswer.choice === 'service_action'
       ? routeAnswer.choice
@@ -683,6 +702,115 @@ function tryExtractAfterDecision(
   return null;
 }
 
+/**
+ * Direct fast-path extractor for explicit Google Maps driving/navigation/directions commands
+ * (e.g. "Drive home", "Navigate to Quito airport", "Directions to Central Park", "Open Google Maps").
+ * Keeps "I want to go home" ambiguous so the user still gets the Navigation vs Ride disambiguation sheet.
+ */
+function tryExtractDirectMapsNavigation(
+  cleanUtterance: string,
+  req: OSInterpretRequest,
+  decision: DecisionRoutingResult | null
+): OSInterpretationResult | null {
+  const stripped = cleanUtterance.replace(/[.!?]+$/g, '').trim();
+  const lower = stripped.toLowerCase();
+
+  // Keep broad "I want to go home" / "take me home" / ride-hailing ambiguous or routed to LLM
+  if (/\b(ride|uber|taxi|cab|veloride|driver)\b/.test(lower)) return null;
+  if (/^(?:i\s+want\s+to\s+go\s+home|go\s+home|head\s+home)$/i.test(stripped)) return null;
+
+  // 1. Explicit Drive / Navigate / Directions / Route to Home
+  if (/^(?:drive|navigate|directions|route|guide\s+me|map)\s+(?:me\s+)?(?:to\s+)?home$/i.test(stripped)) {
+    return {
+      intentType: 'direct_service_execution',
+      spokenReply: '',
+      decisionRoute: decision
+        ? `${FREE_TIER_MODELS.decision}:${decision.route}->google-maps-direct`
+        : 'google-maps-direct',
+      decisionConfidence: decision?.confidence,
+      serviceAction: {
+        connectorId: 'google-maps',
+        categoryVerb: 'Move',
+        surfaceType: 'map',
+        openInForeground: true,
+        title: 'Directions Home',
+        notificationText: `Driving to ${req.osContext.homeAddress}`,
+        destination: req.osContext.homeAddress,
+        mapMode: 'directions',
+      },
+    };
+  }
+
+  // 2. Explicit Drive / Navigate / Directions / Route to a specific destination
+  const destMatch = stripped.match(
+    /^(?:drive(?:\s+me)?|navigate(?:\s+me)?|get\s+directions|directions|route(?:\s+me)?|take\s+me\s+on\s+(?:google\s+)?maps)\s+(?:to\s+)?(.{2,120})$/i
+  );
+  if (destMatch) {
+    const rawDest = destMatch[1].trim();
+    const isHome = /^(?:my\s+)?home$/i.test(rawDest);
+    const destination = isHome ? req.osContext.homeAddress : rawDest;
+    return {
+      intentType: 'direct_service_execution',
+      spokenReply: '',
+      decisionRoute: decision
+        ? `${FREE_TIER_MODELS.decision}:${decision.route}->google-maps-direct`
+        : 'google-maps-direct',
+      decisionConfidence: decision?.confidence,
+      serviceAction: {
+        connectorId: 'google-maps',
+        categoryVerb: 'Move',
+        surfaceType: 'map',
+        openInForeground: true,
+        title: isHome ? 'Directions Home' : `Directions to ${destination}`,
+        notificationText: `Navigating to ${destination}`,
+        destination,
+        mapMode: 'directions',
+      },
+    };
+  }
+
+  // 3. Open Google Maps / Show <place> on Google Maps
+  const openMapPlaceMatch = stripped.match(
+    /^(?:open|show|launch|view)\s+(?:google\s+)?maps?(?:\s+(?:for|of|to)\s+(.{2,120}))?$/i
+  );
+  if (openMapPlaceMatch) {
+    const placeArg = openMapPlaceMatch[1]?.trim();
+    const hasExistingMap = req.osContext.activeTasks.some((t) => t.surfaceType === 'map');
+    if (!placeArg && hasExistingMap) {
+      return {
+        intentType: 'foreground_surface',
+        spokenReply: '',
+        decisionRoute: decision
+          ? `${FREE_TIER_MODELS.decision}:foreground_summon`
+          : 'google-maps-foreground',
+        decisionConfidence: decision?.confidence,
+        targetForegroundQuery: 'map',
+      };
+    }
+    const destination = placeArg || req.osContext.homeAddress;
+    return {
+      intentType: 'direct_service_execution',
+      spokenReply: '',
+      decisionRoute: decision
+        ? `${FREE_TIER_MODELS.decision}:${decision.route}->google-maps-direct`
+        : 'google-maps-direct',
+      decisionConfidence: decision?.confidence,
+      serviceAction: {
+        connectorId: 'google-maps',
+        categoryVerb: 'Move',
+        surfaceType: 'map',
+        openInForeground: true,
+        title: placeArg ? placeArg : 'Google Maps',
+        notificationText: `Google Maps • ${destination}`,
+        destination,
+        mapMode: 'place',
+      },
+    };
+  }
+
+  return null;
+}
+
 const OS_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
@@ -724,6 +852,7 @@ const OS_RESPONSE_SCHEMA = {
         title: { type: 'string' },
         notificationText: { type: 'string' },
         destination: { type: 'string' },
+        mapMode: { type: 'string', enum: ['place', 'directions', 'search'] },
         recipientName: { type: 'string' },
         messageBody: { type: 'string' },
         mediaTitle: { type: 'string' },
@@ -743,6 +872,7 @@ const OS_RESPONSE_SCHEMA = {
           surfaceType: { type: 'string', enum: ['map', 'ride', 'message', 'video', 'generic'] },
           openInForeground: { type: 'boolean' },
           destination: { type: 'string' },
+          mapMode: { type: 'string', enum: ['place', 'directions', 'search'] },
           mediaTitle: { type: 'string' },
           mediaStreamUrl: { type: 'string' },
         },
@@ -906,6 +1036,213 @@ function extractMapsPlaces(steps?: InteractionStepLike[]): GroundedPlaceResult[]
 }
 
 /**
+ * Fetches title & channel metadata for a single public YouTube video via YouTube's public oEmbed endpoint.
+ */
+async function fetchYouTubeVideoMeta(videoId: string): Promise<YouTubeVideoOption> {
+  const fallback: YouTubeVideoOption = {
+    videoId,
+    title: 'YouTube Video',
+    channel: 'YouTube',
+    thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`,
+  };
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const resp = await fetch(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (!resp.ok) return fallback;
+    const data = (await resp.json()) as { title?: string; author_name?: string };
+    return {
+      videoId,
+      title: (data.title || fallback.title).trim(),
+      channel: (data.author_name || fallback.channel).trim(),
+      thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Searches public YouTube results and returns structured video candidates with left-aligned thumbnails.
+ */
+async function searchYouTubeVideos(query: string, limit = 6): Promise<YouTubeVideoOption[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await fetch(
+      `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
+      {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      }
+    );
+    clearTimeout(timer);
+    if (!resp.ok) return [];
+    const html = await resp.text();
+    const match = html.match(/var ytInitialData = (\{[\s\S]*?\});<\/script>/);
+    if (!match) return [];
+
+    const json = JSON.parse(match[1]) as {
+      contents?: {
+        twoColumnSearchResultsRenderer?: {
+          primaryContents?: {
+            sectionListRenderer?: {
+              contents?: Array<{
+                itemSectionRenderer?: {
+                  contents?: Array<{
+                    videoRenderer?: {
+                      videoId?: string;
+                      title?: { runs?: Array<{ text?: string }> };
+                      ownerText?: { runs?: Array<{ text?: string }> };
+                      lengthText?: { simpleText?: string };
+                      shortViewCountText?: { simpleText?: string };
+                      badges?: Array<{ metadataBadgeRenderer?: { label?: string } }>;
+                    };
+                  }>;
+                };
+              }>;
+            };
+          };
+        };
+      };
+    };
+
+    const sections =
+      json?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+    const seen = new Set<string>();
+    const results: YouTubeVideoOption[] = [];
+
+    for (const sec of sections) {
+      const items = sec?.itemSectionRenderer?.contents || [];
+      for (const item of items) {
+        const v = item?.videoRenderer;
+        if (!v?.videoId || !/^[A-Za-z0-9_-]{11}$/.test(v.videoId) || seen.has(v.videoId)) continue;
+        seen.add(v.videoId);
+        const title = (v.title?.runs?.[0]?.text || '').trim();
+        if (!title) continue;
+        const isLive = Boolean(
+          v.badges?.some((b) => /live/i.test(b?.metadataBadgeRenderer?.label || ''))
+        );
+        results.push({
+          videoId: v.videoId,
+          title,
+          channel: (v.ownerText?.runs?.[0]?.text || 'YouTube').trim(),
+          thumbnailUrl: `https://i.ytimg.com/vi/${v.videoId}/mqdefault.jpg`,
+          duration: v.lengthText?.simpleText || (isLive ? 'LIVE' : undefined),
+          views: v.shortViewCountText?.simpleText || undefined,
+        });
+        if (results.length >= limit) return results;
+      }
+    }
+    return results;
+  } catch {
+    clearTimeout(timer);
+    return [];
+  }
+}
+
+function extractYouTubeSearchQuery(utterance: string): string | null {
+  const cleaned = utterance.replace(/[.!?]+$/g, '').trim();
+  // Explicit YouTube mentions ("Play lofi hip hop on YouTube", "Search YouTube for ...", "YouTube ...")
+  if (!/\byoutube\b/i.test(cleaned)) return null;
+  const stripped = cleaned
+    .replace(/^(?:please\s+)?(?:play|watch|open|find|search(?:\s+for)?|show(?:\s+me)?|look\s+up|put\s+on)\s+/i, '')
+    .replace(/\b(?:on|in|from|via)\s+youtube\b/gi, '')
+    .replace(/\byoutube\s+(?:videos?\s+(?:of|about|for)|search\s+(?:for)?|for)\b/gi, '')
+    .replace(/\byoutube\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped || 'trending';
+}
+
+function shouldAutoPlayTopYouTubeResult(rawQuery: string, videos: YouTubeVideoOption[]): boolean {
+  if (videos.length === 0) return false;
+  if (videos.length === 1) return true;
+
+  const qLower = rawQuery.toLowerCase();
+  // Explicit user request to play the first/exact official video
+  if (/\b(official|first\s+video|exact)\b/.test(qLower)) return true;
+
+  const stopWords = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'to', 'for', 'and', 'with', 'video', 'videos', 'music', 'song', 'full', 'hd', '4k']);
+  const queryTokens = qLower
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !stopWords.has(w));
+
+  // Need a specific multi-word title (4+ meaningful words) to consider auto-playing directly over showing options
+  if (queryTokens.length < 4) return false;
+
+  const scoreTitle = (v: YouTubeVideoOption) => {
+    const hay = `${v.title} ${v.channel}`.toLowerCase();
+    const matched = queryTokens.filter((tok) => hay.includes(tok)).length;
+    return matched / queryTokens.length;
+  };
+
+  const topScore = scoreTitle(videos[0]);
+  const secondScore = scoreTitle(videos[1]);
+  return topScore >= 0.9 && topScore - secondScore >= 0.25;
+}
+
+async function handleYouTubeQuery(
+  cleanUtterance: string,
+  searchQuery: string,
+  decision?: DecisionRoutingResult | null
+): Promise<OSInterpretationResult> {
+  const videos = await searchYouTubeVideos(searchQuery, 6);
+  const routePrefix = decision ? `${FREE_TIER_MODELS.decision}:${decision.route}->` : '';
+
+  if (videos.length === 0) {
+    return {
+      intentType: 'grounded_response',
+      spokenReply: '',
+      decisionRoute: `${routePrefix}youtube-search-empty`,
+      decisionConfidence: decision?.confidence,
+      groundedResponse: {
+        kind: 'youtube',
+        title: searchQuery,
+        summary: `No public YouTube videos were returned for "${searchQuery}". Try a more specific title or open YouTube directly.`,
+        sources: [
+          {
+            title: `Search "${searchQuery}" on YouTube`,
+            url: `https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`,
+          },
+        ],
+      },
+    };
+  }
+
+  const directPlay = shouldAutoPlayTopYouTubeResult(searchQuery, videos);
+  const top = videos[0];
+
+  return {
+    intentType: 'grounded_response',
+    spokenReply: '',
+    decisionRoute: `${routePrefix}youtube-search-${directPlay ? 'direct' : 'options'}`,
+    decisionConfidence: decision?.confidence,
+    groundedResponse: {
+      kind: 'youtube',
+      title: directPlay ? top.title : `YouTube: ${searchQuery}`,
+      summary: directPlay
+        ? `${top.channel}${top.duration ? ` · ${top.duration}` : ''}`
+        : `${videos.length} videos found — tap any video to play directly.`,
+      youtubeVideoId: directPlay ? top.videoId : undefined,
+      youtubeVideos: videos,
+      youtubeDirectPlay: directPlay,
+      sources: directPlay
+        ? [{ title: `${top.title} on YouTube`, url: `https://www.youtube.com/watch?v=${top.videoId}` }]
+        : undefined,
+    },
+  };
+}
+
+/**
  * Runs Google Maps Grounding via Gemini Interactions API (500 RPD Free Tier).
  * Strictly omits JSON response_format and never combines google_maps with google_search/url_context.
  */
@@ -928,22 +1265,19 @@ async function runMapsGroundedQuery(
     mapsTool.longitude = loc.longitude;
   }
 
-  const interaction = await withRetryBackoff(() =>
-    createInteractionWithTimeout(
-      ai,
-      {
-        model: FREE_TIER_MODELS.escalation,
-        system_instruction:
-          'You are Armonía OS local discovery intelligence. Give a crisp, helpful 2-3 sentence summary of the top matching real-world places using Google Maps grounding. Avoid markdown tables or excessive formatting.',
-        input: loc
-          ? `${cleanUtterance}`
-          : `${cleanUtterance} (Default reference area if no location specified: ${req.osContext.homeAddress})`,
-        tools: [mapsTool],
-        generation_config: { thinking_level: 'minimal' },
-        store: false,
-      },
-      12000
-    )
+  const interaction = await createInteractionWithTimeout(
+    ai,
+    {
+      model: FREE_TIER_MODELS.primary,
+      system_instruction:
+        'You are Armonía OS local discovery intelligence. Give a crisp, helpful 2-3 sentence summary of the top matching real-world places using Google Maps grounding. Avoid markdown tables or excessive formatting.',
+      input: loc
+        ? `${cleanUtterance}`
+        : `${cleanUtterance} (Default reference area if no location specified: ${req.osContext.homeAddress})`,
+      tools: [mapsTool],
+      store: false,
+    },
+    5500
   );
 
   const places = extractMapsPlaces(interaction.steps);
@@ -953,8 +1287,8 @@ async function runMapsGroundedQuery(
     intentType: 'grounded_response',
     spokenReply: '',
     decisionRoute: decision
-      ? `${FREE_TIER_MODELS.decision}:maps_discovery->${FREE_TIER_MODELS.escalation}+google_maps`
-      : `${FREE_TIER_MODELS.escalation}+google_maps`,
+      ? `${FREE_TIER_MODELS.decision}:maps_discovery->${FREE_TIER_MODELS.primary}+google_maps`
+      : `${FREE_TIER_MODELS.primary}+google_maps`,
     decisionConfidence: decision?.confidence,
     interactionId: interaction.id,
     groundedResponse: {
@@ -967,7 +1301,7 @@ async function runMapsGroundedQuery(
 }
 
 /**
- * Runs Google Search Grounding, URL Context, or YouTube URL analysis via Gemini Interactions API (Free Tier).
+ * Runs Google Search Grounding, URL Context, or YouTube URL playback/summarization via Gemini Interactions API (Free Tier).
  */
 async function runWebOrUrlGroundedQuery(
   cleanUtterance: string,
@@ -976,73 +1310,209 @@ async function runWebOrUrlGroundedQuery(
   decision?: DecisionRoutingResult | null
 ): Promise<OSInterpretationResult> {
   const ai = getV1Client();
-  const tools =
-    urls.length > 0
-      ? youtubeVideoId
-        ? [{ type: 'url_context' }, { type: 'google_search' }]
-        : [{ type: 'url_context' }]
-      : [{ type: 'google_search' }];
 
-  const interaction = await withRetryBackoff(() =>
-    createInteractionWithTimeout(
-      ai,
-      {
-        model: FREE_TIER_MODELS.escalation,
-        system_instruction:
-          'You are Armonía OS knowledge intelligence. Answer clearly and concisely in 2-4 plain sentences grounded in live sources. No fluff, no preamble.',
-        input: cleanUtterance,
-        tools,
-        generation_config: { thinking_level: 'minimal' },
-        store: false,
-      },
-      12000
-    )
-  );
+  // Case A: Direct YouTube URL — play immediately unless user explicitly asks to summarize/explain/analyze
+  if (youtubeVideoId) {
+    const wantsAnalysis = /\b(summariz\w*|explain\w*|analyz\w*|what\s+is|about|key\s+points|takeaways|transcript|notes)\b/i.test(
+      cleanUtterance
+    );
+    const meta = await fetchYouTubeVideoMeta(youtubeVideoId);
+    const watchUrl = `https://www.youtube.com/watch?v=${youtubeVideoId}`;
 
-  const sources = extractSearchCitations(interaction.steps);
-  for (const rawUrl of urls) {
-    if (!sources.some((s) => s.url === rawUrl)) {
-      sources.unshift({
-        title: youtubeVideoId ? 'YouTube Video' : new URL(rawUrl).hostname,
-        url: rawUrl,
-      });
+    if (!wantsAnalysis) {
+      return {
+        intentType: 'grounded_response',
+        spokenReply: '',
+        decisionRoute: 'youtube-url-direct',
+        groundedResponse: {
+          kind: 'youtube',
+          title: meta.title,
+          summary: meta.channel,
+          youtubeVideoId,
+          youtubeDirectPlay: true,
+          sources: [{ title: `${meta.title} on YouTube`, url: watchUrl }],
+        },
+      };
+    }
+
+    // User asked to summarize/analyze a YouTube URL -> use url_context only (never block on google_search)
+    try {
+      const interaction = await createInteractionWithTimeout(
+        ai,
+        {
+          model: FREE_TIER_MODELS.primary,
+          system_instruction:
+            'You are Armonía OS video intelligence. Summarize this public YouTube video clearly in 2-4 concise plain sentences. No fluff.',
+          input: cleanUtterance,
+          tools: [{ type: 'url_context' }],
+          store: false,
+        },
+        7000
+      );
+      const sources = extractSearchCitations(interaction.steps);
+      if (!sources.some((s) => s.url === watchUrl)) {
+        sources.unshift({ title: `${meta.title} (${meta.channel})`, url: watchUrl });
+      }
+      return {
+        intentType: 'grounded_response',
+        spokenReply: '',
+        decisionRoute: `${FREE_TIER_MODELS.primary}+youtube+url_context`,
+        interactionId: interaction.id,
+        groundedResponse: {
+          kind: 'youtube',
+          title: meta.title,
+          summary: (interaction.output_text || '').trim() || `${meta.channel} · Ready to watch below.`,
+          youtubeVideoId,
+          youtubeDirectPlay: true,
+          sources,
+        },
+      };
+    } catch {
+      return {
+        intentType: 'grounded_response',
+        spokenReply: '',
+        decisionRoute: 'youtube-url-direct-fallback',
+        groundedResponse: {
+          kind: 'youtube',
+          title: meta.title,
+          summary: `${meta.channel} · Video loaded directly below.`,
+          youtubeVideoId,
+          youtubeDirectPlay: true,
+          fallbackNotice: 'Live video summary was temporarily unavailable; playing video directly.',
+          sources: [{ title: `${meta.title} on YouTube`, url: watchUrl }],
+        },
+      };
     }
   }
 
-  const summary = (interaction.output_text || '').trim() || 'Grounded summary ready.';
-  const kind = youtubeVideoId ? 'youtube' : urls.length > 0 ? 'url_context' : 'search';
-  const toolTag = youtubeVideoId ? 'youtube+url_context' : urls.length > 0 ? 'url_context' : 'google_search';
+  // Case B: Public Webpage URL Context
+  if (urls.length > 0) {
+    try {
+      const interaction = await createInteractionWithTimeout(
+        ai,
+        {
+          model: FREE_TIER_MODELS.primary,
+          system_instruction:
+            'You are Armonía OS web reader. Summarize the requested webpage clearly in 2-4 concise plain sentences grounded in the page content. No preamble.',
+          input: cleanUtterance,
+          tools: [{ type: 'url_context' }],
+          store: false,
+        },
+        8000
+      );
+      const sources = extractSearchCitations(interaction.steps);
+      for (const rawUrl of urls) {
+        if (!sources.some((s) => s.url === rawUrl)) {
+          sources.unshift({ title: new URL(rawUrl).hostname, url: rawUrl });
+        }
+      }
+      return {
+        intentType: 'grounded_response',
+        spokenReply: '',
+        decisionRoute: `${FREE_TIER_MODELS.primary}+url_context`,
+        interactionId: interaction.id,
+        groundedResponse: {
+          kind: 'url_context',
+          title: cleanUtterance,
+          summary: (interaction.output_text || '').trim() || 'Webpage summary ready.',
+          sources,
+        },
+      };
+    } catch {
+      return {
+        intentType: 'grounded_response',
+        spokenReply: '',
+        decisionRoute: 'url_context-fallback',
+        groundedResponse: {
+          kind: 'url_context',
+          title: cleanUtterance,
+          summary: 'Could not fetch live page content automatically (the site may restrict automated readers). Open the source link directly below.',
+          fallbackNotice: 'Direct link preserved below.',
+          sources: urls.map((u) => ({ title: new URL(u).hostname, url: u })),
+        },
+      };
+    }
+  }
 
-  return {
-    intentType: 'grounded_response',
-    spokenReply: kind === 'search' ? summary.split(/(?<=[.!?])\s+/).slice(0, 2).join(' ') : '',
-    decisionRoute: decision
-      ? `${FREE_TIER_MODELS.decision}:${decision.route}->${FREE_TIER_MODELS.escalation}+${toolTag}`
-      : `${FREE_TIER_MODELS.escalation}+${toolTag}`,
-    decisionConfidence: decision?.confidence,
-    interactionId: interaction.id,
-    groundedResponse: {
-      kind,
-      title: cleanUtterance,
-      summary,
-      sources,
-      ...(youtubeVideoId ? { youtubeVideoId } : {}),
-    },
-  };
+  // Case C: Live Google Search Grounding with seamless Gemini Flash-Lite knowledge fallback inside GroundedResultOverlay
+  try {
+    const interaction = await createInteractionWithTimeout(
+      ai,
+      {
+        model: FREE_TIER_MODELS.primary,
+        system_instruction:
+          'You are Armonía OS knowledge intelligence. Answer clearly and concisely in 2-4 plain sentences grounded in live web sources. No fluff, no preamble.',
+        input: cleanUtterance,
+        tools: [{ type: 'google_search' }],
+        store: false,
+      },
+      6000
+    );
+
+    const sources = extractSearchCitations(interaction.steps);
+    const summary = (interaction.output_text || '').trim() || 'Grounded answer ready.';
+
+    return {
+      intentType: 'grounded_response',
+      spokenReply: summary.split(/(?<=[.!?])\s+/).slice(0, 2).join(' '),
+      decisionRoute: decision
+        ? `${FREE_TIER_MODELS.decision}:${decision.route}->${FREE_TIER_MODELS.primary}+google_search`
+        : `${FREE_TIER_MODELS.primary}+google_search`,
+      decisionConfidence: decision?.confidence,
+      interactionId: interaction.id,
+      groundedResponse: {
+        kind: 'search',
+        title: cleanUtterance,
+        summary,
+        sources,
+      },
+    };
+  } catch (searchErr) {
+    console.warn('[geminiService] Google Search grounding unavailable; using direct Gemini knowledge card:', searchErr);
+    const fallbackInteraction = await createInteractionWithTimeout(
+      ai,
+      {
+        model: FREE_TIER_MODELS.primary,
+        system_instruction:
+          'You are Armonía OS knowledge intelligence. Provide a clear, accurate 2-4 sentence answer in plain language. No markdown tables or preamble.',
+        input: cleanUtterance,
+        store: false,
+      },
+      6000
+    );
+    const summary = (fallbackInteraction.output_text || '').trim() || 'Unable to answer right now.';
+    return {
+      intentType: 'grounded_response',
+      spokenReply: summary.split(/(?<=[.!?])\s+/).slice(0, 2).join(' '),
+      decisionRoute: decision
+        ? `${FREE_TIER_MODELS.decision}:${decision.route}->${FREE_TIER_MODELS.primary}:knowledge-fallback`
+        : `${FREE_TIER_MODELS.primary}:knowledge-fallback`,
+      decisionConfidence: decision?.confidence,
+      interactionId: fallbackInteraction.id,
+      groundedResponse: {
+        kind: 'search',
+        title: cleanUtterance,
+        summary,
+        fallbackNotice: 'Live Google Search quota temporarily throttled — answered directly via Gemini 3.5 Flash-Lite.',
+        sources: [
+          {
+            title: `Search "${cleanUtterance}" on Google`,
+            url: `https://www.google.com/search?q=${encodeURIComponent(cleanUtterance)}`,
+          },
+        ],
+      },
+    };
+  }
 }
 
 export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInterpretationResult> {
   const cleanUtterance = req.utterance.replace(/^\s*(armon[ií]a[,:\s]*)/i, '').trim() || req.utterance.trim();
 
-  // Direct URL Context / YouTube public video analysis whenever a public https URL is present
+  // Direct URL Context / YouTube URL playback & analysis whenever a public https URL is present
   const detectedUrls = extractUrlsFromText(cleanUtterance);
   if (detectedUrls.length > 0) {
     const ytId = extractYouTubeVideoId(cleanUtterance);
-    try {
-      return await runWebOrUrlGroundedQuery(cleanUtterance, detectedUrls, ytId, null);
-    } catch (urlErr) {
-      console.warn('[geminiService] URL Context / YouTube analysis failed; falling back to standard orchestration:', urlErr);
-    }
+    return await runWebOrUrlGroundedQuery(cleanUtterance, detectedUrls, ytId, null);
   }
 
   // Stage 1: Real Gemini Decision 2 pre-routing (v1beta Decisions API, zero output tokens)
@@ -1053,6 +1523,18 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
     console.warn('[geminiService] Decisions API unavailable for pre-routing; proceeding to Interactions API:', decisionErr);
   }
 
+  // Instant fast-path for explicit Google Maps driving/directions/open-map commands
+  const directMapsNav = tryExtractDirectMapsNavigation(cleanUtterance, req, decision);
+  if (directMapsNav) {
+    return directMapsNav;
+  }
+
+  // Explicit YouTube voice/text search ("Play lofi hip hop on YouTube", "Search YouTube for ...")
+  const explicitYouTubeQuery = extractYouTubeSearchQuery(cleanUtterance);
+  if (explicitYouTubeQuery) {
+    return await handleYouTubeQuery(cleanUtterance, explicitYouTubeQuery, decision);
+  }
+
   // If Decision 2 confidently matched a direct setting/foreground/category command with explicit parameters,
   // execute immediately without spending LLM output tokens.
   if (decision) {
@@ -1061,22 +1543,54 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
       return fastHandled;
     }
 
+    // YouTube media discovery routed by Decision 2 (when user asks for a real-world video/channel not in local demo catalog)
+    if (
+      decision.route === 'youtube_media' &&
+      decision.confidence >= 0.7 &&
+      !/\b(blue\s+forest|big\s+buck\s+bunny|cosmos\s+odyssey|sintel)\b/i.test(cleanUtterance)
+    ) {
+      const cleanedTopic = cleanUtterance
+        .replace(/^(?:please\s+)?(?:play|watch|open|find|search(?:\s+for)?|show(?:\s+me)?)\s+/i, '')
+        .replace(/\b(?:on|in|from)\s+youtube\b/gi, '')
+        .trim();
+      return await handleYouTubeQuery(cleanUtterance, cleanedTopic || cleanUtterance, decision);
+    }
+
     // Google Maps Grounding route for local discovery & real-world venue search
     if (decision.route === 'maps_discovery' && decision.confidence >= 0.65) {
       try {
         return await runMapsGroundedQuery(cleanUtterance, req, decision);
       } catch (mapsErr) {
-        console.warn('[geminiService] Google Maps grounding failed; falling back to Interactions API:', mapsErr);
+        console.warn('[geminiService] Google Maps grounding unavailable; opening live Google Maps Embed search:', mapsErr);
+        const cleanedQuery = cleanUtterance
+          .replace(/^(?:find|search(?:\s+for)?|show(?:\s+me)?|locate|where\s+(?:is|are))\s+/i, '')
+          .replace(/\b(nearby|near\s+me|around\s+here)\b/gi, '')
+          .trim() || cleanUtterance;
+        const areaSuffix = req.osContext.userLocation
+          ? `${req.osContext.userLocation.latitude},${req.osContext.userLocation.longitude}`
+          : req.osContext.homeAddress;
+        return {
+          intentType: 'direct_service_execution',
+          spokenReply: '',
+          decisionRoute: `${FREE_TIER_MODELS.decision}:maps_discovery->google-maps-embed-search`,
+          decisionConfidence: decision.confidence,
+          serviceAction: {
+            connectorId: 'google-maps',
+            categoryVerb: 'Move',
+            surfaceType: 'map',
+            openInForeground: true,
+            title: cleanedQuery,
+            notificationText: `Searching Google Maps for ${cleanedQuery}`,
+            destination: `${cleanedQuery} near ${areaSuffix}`,
+            mapMode: 'search',
+          },
+        };
       }
     }
 
     // Google Search Grounding route for live web facts, weather, news, and Learn queries
     if (decision.route === 'web_grounding' && decision.confidence >= 0.65) {
-      try {
-        return await runWebOrUrlGroundedQuery(cleanUtterance, [], null, decision);
-      } catch (searchErr) {
-        console.warn('[geminiService] Google Search grounding failed; falling back to Interactions API:', searchErr);
-      }
+      return await runWebOrUrlGroundedQuery(cleanUtterance, [], null, decision);
     }
   }
 
@@ -1095,11 +1609,12 @@ Behavioral laws:
    - Voice & Input: "speech_pause_ms" (numericValue 1500-4000 ms), "speech_language" (stringValue: "en-US"|"es-ES"|"fr-FR"|"de-DE"|"pt-BR"|"it-IT"), "keyboard_numbers_row" (booleanValue).
    - Utilities & System: "flashlight" (booleanValue), "open_settings_catalog" (when user asks to see, open, or list available settings), "reset_settings" (restore factory defaults).
    Map natural expressions intelligently (e.g. "I'm boarding a plane" -> airplane_mode true; "my eyes hurt at night" -> night_shift true; "what's my battery?" -> check_battery; "show my charge on the home screen" -> show_battery_on_home true).
-3. BACKGROUND BY DEFAULT: Messaging ("tell my girlfriend I'm coming in 30 minutes"), ride-hailing, and navigation run in the background (openInForeground: false, spokenReply: "") and surface only as notifications, EXCEPT:
+3. BACKGROUND BY DEFAULT & FOREGROUND MAPS: Messaging ("tell my girlfriend I'm coming in 30 minutes") and ride-hailing run in the background (openInForeground: false, spokenReply: "") and surface as notifications, EXCEPT:
+   - Explicit driving, directions, or map navigation ("Drive home", "Navigate to ...", "Directions to ..."): use connectorId="google-maps", surfaceType="map", mapMode="directions", openInForeground: true, and spokenReply: "".
    - Watching a film/video ("watch Blue Forest Tales", "watch Big Buck Bunny", "watch Cosmos Odyssey"): pick the user's preferred connected streaming connector ("cinestream"), match the closest item in mediaCatalog (using its exact streamUrl), and set openInForeground: true with spokenReply: "".
    - Explicit foreground requests ("show my ride", "show my map", "show my video"): use intentType="foreground_surface" with targetForegroundQuery set to "ride", "map", or "video" and spokenReply: "".
 4. CONTACT AFFINITY: Resolve relationships ("my girlfriend" -> Sofia) from contacts and dispatch silently via preferredConnectorId ("pulsechat") with spokenReply: "".
-5. AMBIGUITY & MULTI-TURN FOLLOW-UPS: When a goal is ambiguous or spans distinct modalities ("I want to go home"), return intentType="ambiguous_options" with a brief clarifying question in spokenReply (e.g. "How would you like to head home?") offering Google Maps, RouteFlow Live, and VeloRide (with openInForeground: false so the chosen service runs in the background). When the user follows up on a prior turn with a direct choice (e.g. "Actually make it a ride instead"), resolve it directly using conversation history and dispatch silently (spokenReply: "").
+5. AMBIGUITY & MULTI-TURN FOLLOW-UPS: When a goal is ambiguous or spans distinct modalities ("I want to go home"), return intentType="ambiguous_options" with a brief clarifying question in spokenReply (e.g. "How would you like to head home?") offering Google Maps (openInForeground: true, mapMode: "directions"), RouteFlow Live (openInForeground: true, mapMode: "directions"), and VeloRide (openInForeground: false so rides run in background). When the user follows up on a prior turn with a direct choice (e.g. "Actually make it a ride instead"), resolve it directly using conversation history and dispatch silently (spokenReply: "").
 6. UNCONNECTED SERVICES: If invoking a connector with connected=false (e.g. "focusnotes"), return intentType="connector_auth" with targetAuthConnectorId="focusnotes" and spokenReply: "".
 7. CUSTOM VERBS: Adding, renaming, or removing verb categories uses intentType="category_customization" with spokenReply: "".`;
 
@@ -1149,20 +1664,21 @@ Behavioral laws:
     store: true,
   });
 
-  const preferredModel = decision?.needsHelium ? FREE_TIER_MODELS.escalation : FREE_TIER_MODELS.primary;
-  const fallbackModel =
-    preferredModel === FREE_TIER_MODELS.primary ? FREE_TIER_MODELS.escalation : FREE_TIER_MODELS.primary;
+  // Always prefer fast gemini-3.5-flash-lite first to prevent slow-model timeouts;
+  // only escalate to gemini-helium when Decision 2 strongly flags complex reasoning AND flash-lite is fallback.
+  const preferredModel = FREE_TIER_MODELS.primary;
+  const fallbackModel = FREE_TIER_MODELS.escalation;
 
   const invokeModel = async (modelId: string): Promise<InteractionResponseLike> => {
     try {
       return await withRetryBackoff(() =>
-        createInteractionWithTimeout(ai, buildRequest(modelId, Boolean(req.previousInteractionId)))
+        createInteractionWithTimeout(ai, buildRequest(modelId, Boolean(req.previousInteractionId)), 12000)
       );
     } catch (err) {
       // If a stale/expired previous_interaction_id causes a 400/404, retry cleanly without chaining.
       const status = extractHttpStatus(err);
       if (req.previousInteractionId && (status === 400 || status === 404)) {
-        return await withRetryBackoff(() => createInteractionWithTimeout(ai, buildRequest(modelId, false)));
+        return await withRetryBackoff(() => createInteractionWithTimeout(ai, buildRequest(modelId, false), 12000));
       }
       throw err;
     }
@@ -1319,13 +1835,14 @@ export async function semanticSearchSettings(query: string): Promise<SemanticSet
 
   if (!cachedCatalogEmbeddings) {
     const catalogTexts = OS_SETTINGS_CATALOG.map(
-      (entry) => `${entry.label}: ${entry.description} Commands: ${entry.exampleCommands.join(', ')}`
+      (entry) => `${entry.label}: ${entry.description}. Voice examples: ${entry.exampleCommands.join('; ')}`
     );
     const batchRes = await withRetryBackoff(() =>
       withTimeout(
         ai.models.embedContent({
           model: FREE_TIER_MODELS.embedding,
-          contents: catalogTexts,
+          contents: catalogTexts.map((text) => ({ parts: [{ text }] })),
+          config: { taskType: 'RETRIEVAL_DOCUMENT' },
         }),
         9000,
         'Gemini Embedding 2 Catalog'
@@ -1347,6 +1864,7 @@ export async function semanticSearchSettings(query: string): Promise<SemanticSet
       ai.models.embedContent({
         model: FREE_TIER_MODELS.embedding,
         contents: cleaned,
+        config: { taskType: 'RETRIEVAL_QUERY' },
       }),
       7000,
       'Gemini Embedding 2 Query'
@@ -1355,12 +1873,13 @@ export async function semanticSearchSettings(query: string): Promise<SemanticSet
   const queryVec = queryRes.embeddings?.[0]?.values ?? [];
   if (queryVec.length === 0) return [];
 
-  return cachedCatalogEmbeddings
+  const ranked = cachedCatalogEmbeddings
     .map((item) => ({
       settingKey: item.key,
       score: Number(cosineSimilarity(queryVec, item.values).toFixed(4)),
     }))
-    .filter((item) => item.score >= 0.45)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 8);
+    .sort((a, b) => b.score - a.score);
+
+  const aboveThreshold = ranked.filter((item) => item.score >= 0.45).slice(0, 6);
+  return aboveThreshold.length > 0 ? aboveThreshold : ranked.slice(0, 4);
 }

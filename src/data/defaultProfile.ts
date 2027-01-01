@@ -18,6 +18,7 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
     id: 'move',
     verb: 'Move',
     samplePrompts: [
+      'Drive home',
       'I want to go home',
       'Find coffee shops nearby',
       'Show my ride',
@@ -40,6 +41,8 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
     id: 'watch',
     verb: 'Watch',
     samplePrompts: [
+      'Play lofi hip hop on YouTube',
+      'Watch Blender Big Buck Bunny official on YouTube',
       'I want to watch Blue Forest Tales',
       'Watch Cosmos Odyssey',
     ],
