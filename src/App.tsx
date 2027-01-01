@@ -589,7 +589,6 @@ export default function App() {
     isTranscribingAudio,
     liveTranscript,
     pauseCountdownKey,
-    ambientWindowKey,
     setLiveTranscript,
     startManualCapture,
     extendAmbientWindow,
@@ -1531,7 +1530,7 @@ export default function App() {
         : isUsingRecorderFallback
           ? 'Recording voice...'
           : isCapturingCommand
-            ? 'Listening...'
+            ? ''
             : 'Tap Listen or type';
 
   const canvasFilter = [
@@ -1582,116 +1581,104 @@ export default function App() {
           />
         )}
 
-        {/* Discrete Boundaryless Ambient Live Transcript Strip (floats over any active screen) */}
+        {/* Discrete Boundaryless Ambient Live Voice Indicator (icon-only until speech arrives) */}
         {overlay !== 'live_chat' &&
-          (isAmbientCapture || isCapturingCommand || isTranscribingAudio || isProcessing) && (
-            <div
-              data-no-ambient-voice="true"
-              role="button"
-              tabIndex={0}
-              aria-label="Live voice transcript. Touch to open keyboard input."
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={handleTapTranscriptToEdit}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  handleTapTranscriptToEdit();
-                }
-              }}
-              className="fixed top-0 left-0 right-0 z-[70] pt-[max(0.65rem,env(safe-area-inset-top))] pb-3 px-5 bg-gradient-to-b from-[#0b0e18]/90 via-[#0b0e18]/60 to-transparent backdrop-blur-md cursor-text transition animate-fade-up"
-            >
-              <div className="max-w-[440px] mx-auto">
-                <div className="flex items-center gap-2.5 py-1">
-                  {isProcessing || isTranscribingAudio ? (
-                    <span
-                      aria-hidden="true"
-                      className="w-1.5 h-1.5 rounded-full bg-sky-200 animate-pulse shrink-0"
-                    />
-                  ) : (
-                    <span aria-hidden="true" className="flex items-center gap-0.5 h-3 shrink-0">
-                      <span className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq" />
-                      <span
-                        className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq"
-                        style={{ animationDelay: '0.16s' }}
-                      />
-                      <span
-                        className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq"
-                        style={{ animationDelay: '0.32s' }}
-                      />
-                    </span>
-                  )}
-
-                  <span className="flex-1 min-w-0 text-left text-xs sm:text-sm font-light text-white/92 truncate">
-                    {isProcessing
-                      ? resolvingUtterance || 'Resolving...'
-                      : isTranscribingAudio
-                        ? 'Transcribing...'
-                        : liveTranscript || 'Listening · tap to type'}
-                  </span>
-
-                  {!isProcessing && !isTranscribingAudio && isUsingRecorderFallback && (
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        finishRecorderCaptureNow();
-                      }}
-                      className="px-1.5 py-0.5 text-[11px] font-light uppercase tracking-widest text-white/80 hover:text-white shrink-0 transition"
-                    >
-                      Done
-                    </button>
-                  )}
-
-                  {!isProcessing && !isTranscribingAudio && liveTranscript.trim() && (
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void executePrompt(liveTranscript, { keepCurrentOverlay: true });
-                      }}
-                      aria-label="Send voice command"
-                      className="p-1 text-white/85 hover:text-white flex items-center justify-center shrink-0 transition"
-                    >
-                      <ArrowUp className="w-4 h-4 stroke-[2]" />
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
+          (isAmbientCapture || isCapturingCommand || isTranscribingAudio || isProcessing) &&
+          (() => {
+            const transcriptText = isProcessing
+              ? resolvingUtterance || 'Resolving...'
+              : isTranscribingAudio
+                ? 'Transcribing...'
+                : liveTranscript.trim();
+            const hasText = Boolean(transcriptText);
+            return (
+              <div
+                className={`pointer-events-none fixed top-0 left-0 right-0 z-[70] pt-[max(0.75rem,env(safe-area-inset-top))] px-5 transition animate-fade-up ${
+                  hasText
+                    ? 'pb-3 bg-gradient-to-b from-[#0b0e18]/85 via-[#0b0e18]/50 to-transparent backdrop-blur-sm'
+                    : ''
+                }`}
+              >
+                <div className="max-w-[440px] mx-auto flex items-center">
+                  <div
+                    data-no-ambient-voice="true"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={
+                      hasText
+                        ? 'Live voice transcript. Touch to open keyboard input.'
+                        : 'Voice listening active. Touch to open keyboard input.'
+                    }
                     onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      abortInFlightRequest();
-                      cancelCapture();
+                    onClick={handleTapTranscriptToEdit}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleTapTranscriptToEdit();
+                      }
                     }}
-                    aria-label="Dismiss voice listening"
-                    className="p-1 text-white/40 hover:text-white/85 shrink-0 transition"
+                    className={`pointer-events-auto flex items-center gap-2.5 py-1.5 cursor-text transition ${
+                      hasText ? 'w-full' : 'px-1'
+                    }`}
                   >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                    {isProcessing || isTranscribingAudio ? (
+                      <span
+                        aria-hidden="true"
+                        className="w-2 h-2 rounded-full bg-sky-200 animate-pulse shrink-0"
+                      />
+                    ) : (
+                      <span aria-hidden="true" className="flex items-center gap-0.5 h-3.5 shrink-0">
+                        <span className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq" />
+                        <span
+                          className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq"
+                          style={{ animationDelay: '0.16s' }}
+                        />
+                        <span
+                          className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq"
+                          style={{ animationDelay: '0.32s' }}
+                        />
+                      </span>
+                    )}
 
-                {/* Subtle hairline countdown */}
-                {!isProcessing && !isTranscribingAudio && (
-                  <div className="h-[1px] w-full bg-white/[0.08] overflow-hidden mt-1">
-                    {pauseCountdownKey > 0 && liveTranscript ? (
-                      <div
-                        key={`ambient-pause-${pauseCountdownKey}`}
-                        className="h-full w-full bg-sky-200/75 animate-armonia-pause"
-                      />
-                    ) : ambientWindowKey > 0 ? (
-                      <div
-                        key={`ambient-win-${ambientWindowKey}`}
-                        className="h-full w-full bg-sky-300/60 animate-armonia-ambient"
-                      />
-                    ) : null}
+                    {hasText && (
+                      <span className="flex-1 min-w-0 text-left text-xs sm:text-sm font-light text-white/92 truncate">
+                        {transcriptText}
+                      </span>
+                    )}
+
+                    {!isProcessing && !isTranscribingAudio && isUsingRecorderFallback && (
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          finishRecorderCaptureNow();
+                        }}
+                        className="px-1.5 py-0.5 text-[11px] font-light uppercase tracking-widest text-white/80 hover:text-white shrink-0 transition"
+                      >
+                        Done
+                      </button>
+                    )}
+
+                    {!isProcessing && !isTranscribingAudio && liveTranscript.trim() && (
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void executePrompt(liveTranscript, { keepCurrentOverlay: true });
+                        }}
+                        aria-label="Send voice command"
+                        className="p-1 text-white/85 hover:text-white flex items-center justify-center shrink-0 transition"
+                      >
+                        <ArrowUp className="w-4 h-4 stroke-[2]" />
+                      </button>
+                    )}
                   </div>
-                )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
         {mapsQuotaExceeded && (
           <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2 text-xs md:text-sm text-center shrink-0 z-50 shadow-sm w-full">
