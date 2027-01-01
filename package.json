@@ -5,7 +5,7 @@
   "description": "Armon\u00eda OS \u2014 A minimalist, verb-driven, app-abstracted mobile operating system powered by the Gemini Interactions API.",
   "type": "module",
   "scripts": {
-    "dev": "concurrently \"npm:dev:server\" \"npm:dev:client\"",
+    "dev": "tsx server/index.ts",
     "dev:client": "vite",
     "dev:server": "tsx watch server/index.ts",
     "build": "vite build && tsc -p tsconfig.server.json",

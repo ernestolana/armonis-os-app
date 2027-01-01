@@ -14,7 +14,8 @@ import {
 import type { OSInterpretRequest } from '../shared/types.js';
 
 const app = express();
-const PORT = Number(process.env.PORT) || 8080;
+const isProduction = process.env.NODE_ENV === 'production';
+const PORT = Number(process.env.PORT) || (isProduction ? 8080 : 3000);
 
 const MAX_UTTERANCE_CHARS = 1000;
 const MAX_TTS_CHARS = 400;
@@ -150,24 +151,37 @@ app.post('/api/os/tts', async (req, res) => {
   }
 });
 
-// Serve compiled Vite SPA in production (Cloud Run / Firebase App Hosting on port 8080)
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const clientDist = path.resolve(__dirname, '../../dist');
-const indexHtmlPath = path.join(clientDist, 'index.html');
+async function startServer() {
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false, allowedHosts: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    // Serve compiled Vite SPA in production (Cloud Run / Firebase App Hosting on port 8080)
+    const __filename = fileURLToPath(import.meta.url);
+    const __dirname = path.dirname(__filename);
+    const clientDist = path.resolve(__dirname, '../../dist');
+    const indexHtmlPath = path.join(clientDist, 'index.html');
 
-if (fs.existsSync(clientDist)) {
-  app.use(express.static(clientDist));
+    if (fs.existsSync(clientDist)) {
+      app.use(express.static(clientDist));
+    }
+
+    app.get('*', (_req, res) => {
+      if (fs.existsSync(indexHtmlPath)) {
+        res.sendFile(indexHtmlPath);
+      } else {
+        res.status(200).send('Armonía OS Kernel API running. Build client with npm run build.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Armonía OS Kernel Server listening on http://0.0.0.0:${PORT} (${isProduction ? 'production' : 'development'})`);
+  });
 }
 
-app.get('*', (_req, res) => {
-  if (fs.existsSync(indexHtmlPath)) {
-    res.sendFile(indexHtmlPath);
-  } else {
-    res.status(200).send('Armonía OS Kernel API running. Build client with npm run build.');
-  }
-});
-
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Armonía OS Kernel Server listening on http://0.0.0.0:${PORT}`);
-});
+void startServer();

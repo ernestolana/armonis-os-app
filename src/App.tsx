@@ -9,7 +9,7 @@ import {
   Pause,
   X,
   Delete,
-  CornerDownLeft,
+  ArrowUp,
   VolumeX,
 } from 'lucide-react';
 import type {
@@ -159,6 +159,7 @@ export default function App() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [briefStatusReply, setBriefStatusReply] = useState<string>('');
   const [ambiguityOptions, setAmbiguityOptions] = useState<AmbiguityOption[]>([]);
+  const [ambiguityPrompt, setAmbiguityPrompt] = useState<string>('');
   const [previousInteractionId, setPreviousInteractionId] = useState<string | undefined>(undefined);
 
   // Async Request Cancellation & Ordering Guards
@@ -175,6 +176,15 @@ export default function App() {
   // Ephemeral Setting Slider HUD (auto-fades after 3.5 seconds)
   const [ephemeralHUD, setEphemeralHUD] = useState<EphemeralHUDKind>(null);
   const hudTimerRef = useRef<number | null>(null);
+
+  // Top-level Google Maps Platform quota notice state
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
 
   const triggerEphemeralHUD = useCallback((kind: EphemeralHUDKind) => {
     setEphemeralHUD(kind);
@@ -238,6 +248,7 @@ export default function App() {
     isUsingRecorderFallback,
     isTranscribingAudio,
     liveTranscript,
+    pauseCountdownKey,
     setLiveTranscript,
     startManualCapture,
     finishRecorderCaptureNow,
@@ -292,15 +303,10 @@ export default function App() {
   const handleApplyResult = useCallback(
     (res: OSInterpretationResult, originalUtterance: string) => {
       if (res.interactionId) setPreviousInteractionId(res.interactionId);
-      if (res.spokenReply) {
-        setBriefStatusReply(res.spokenReply);
-        void speakBrief(res.spokenReply);
-        window.setTimeout(() => setBriefStatusReply(''), 3800);
-      } else {
-        setBriefStatusReply('');
-      }
 
+      // Direct actions execute silently & transparently with zero spoken or written feedback.
       if (res.intentType === 'ephemeral_setting' && res.settingChange) {
+        setBriefStatusReply('');
         const { setting, numericValue, stringValue } = res.settingChange;
         if (setting === 'volume' && typeof numericValue === 'number') {
           setVolume(Math.min(100, Math.max(0, Math.round(numericValue))));
@@ -326,13 +332,20 @@ export default function App() {
         return;
       }
 
+      // Ambiguous intent or multiple options -> ask for clarification and show alternatives.
       if (res.intentType === 'ambiguous_options' && res.ambiguityOptions?.length) {
+        const promptText = res.spokenReply?.trim() || 'How would you like to proceed?';
+        setBriefStatusReply('');
+        setAmbiguityPrompt(promptText);
         setAmbiguityOptions(res.ambiguityOptions);
         setOverlay('ambiguity');
+        void speakBrief(promptText);
         return;
       }
 
+      // Direct service execution -> execute silently without spoken or written feedback.
       if (res.intentType === 'direct_service_execution' && res.serviceAction) {
+        setBriefStatusReply('');
         const targetConn = connectors.find((c) => c.id === res.serviceAction?.connectorId);
         if (targetConn && !targetConn.connected) {
           setPendingAuthConnector(targetConn);
@@ -345,19 +358,19 @@ export default function App() {
       }
 
       if (res.intentType === 'foreground_surface') {
+        setBriefStatusReply('');
         const match = findMatchingBackgroundTask(res.targetForegroundQuery || originalUtterance);
         if (match) {
           setForegroundTaskId(match.id);
           setOverlay('foreground_task');
         } else {
-          setBriefStatusReply('No matching service running in background');
-          window.setTimeout(() => setBriefStatusReply(''), 3200);
           setOverlay('none');
         }
         return;
       }
 
       if (res.intentType === 'category_customization' && res.categoryMutation) {
+        setBriefStatusReply('');
         const { operation, verb, newVerb } = res.categoryMutation;
         if (operation === 'add' && verb) {
           setCategories((prev) => {
@@ -386,6 +399,7 @@ export default function App() {
       }
 
       if (res.intentType === 'connector_auth' && res.targetAuthConnectorId) {
+        setBriefStatusReply('');
         const conn = connectors.find((c) => c.id === res.targetAuthConnectorId);
         if (conn) {
           setPendingAuthConnector(conn);
@@ -395,6 +409,14 @@ export default function App() {
         }
       }
 
+      // Pure informational / clarifying response when no direct action was returned
+      if (res.spokenReply?.trim()) {
+        setBriefStatusReply(res.spokenReply.trim());
+        void speakBrief(res.spokenReply.trim());
+        window.setTimeout(() => setBriefStatusReply(''), 5500);
+      } else {
+        setBriefStatusReply('');
+      }
       setOverlay('none');
     },
     [backgroundColor, connectors, findMatchingBackgroundTask, speakBrief, spawnOrUpdateTask, triggerEphemeralHUD]
@@ -559,8 +581,24 @@ export default function App() {
         backgroundPosition: 'center',
         filter: `brightness(${brightness}%)`,
       }}
-      className="min-h-screen w-full flex items-center justify-center transition-colors duration-700 select-none overflow-hidden"
+      className="min-h-screen w-full flex flex-col items-center justify-center transition-colors duration-700 select-none overflow-hidden"
     >
+      {mapsQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm w-full">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
       {/* Borderless OS Canvas Container */}
       <div className="relative flex flex-col justify-between w-full h-screen max-w-[440px] px-6 py-8 overflow-hidden">
         {/* Ephemeral Auto-Fading Settings HUD (Completely borderless, fades after 3.5s) */}
@@ -639,18 +677,88 @@ export default function App() {
         >
           <div className="h-4" />
 
-          {/* Clock + Date + Borderless Background Service Notifications */}
+          {/* Clock + Futuristic Orbital Action Button directly below clock + Background Service Notifications */}
           <div className="flex flex-col items-center justify-center text-center my-auto">
             <LiveClock />
 
+            {/* FUTURISTIC HARMONIC ACTION BUTTON: Placed directly below the clock */}
+            <div className="mt-10 flex flex-col items-center justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowOnScreenKeyboard(false);
+                  setTextDraft('');
+                  setOverlay('live_chat');
+                  startManualCapture();
+                }}
+                aria-label="Activate Armonía"
+                className="group relative w-24 h-24 rounded-full flex items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-sky-300/60 transition-transform duration-300 hover:scale-105 active:scale-95"
+              >
+                {/* Expanding harmonic wave ripple inviting interaction */}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-full border border-sky-200/25 animate-armonia-ripple"
+                />
+
+                {/* Ambient soft lunar core luminescence */}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -inset-2 rounded-full bg-gradient-to-tr from-sky-300/15 via-white/10 to-indigo-300/15 blur-xl animate-armonia-breathe"
+                />
+
+                {/* Precision rotating specular orbital ring */}
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 120 120"
+                  className="pointer-events-none absolute -inset-1.5 w-[calc(100%+12px)] h-[calc(100%+12px)] animate-armonia-orbit"
+                >
+                  <defs>
+                    <linearGradient id="armoniaOrbitalGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stopColor="rgba(186, 230, 253, 0.9)" />
+                      <stop offset="45%" stopColor="rgba(255, 255, 255, 0.25)" />
+                      <stop offset="100%" stopColor="rgba(186, 230, 253, 0)" />
+                    </linearGradient>
+                  </defs>
+                  <circle
+                    cx="60"
+                    cy="60"
+                    r="55"
+                    fill="none"
+                    stroke="rgba(255, 255, 255, 0.08)"
+                    strokeWidth="1"
+                  />
+                  <path
+                    d="M 60 5 A 55 55 0 0 1 115 60"
+                    fill="none"
+                    stroke="url(#armoniaOrbitalGrad)"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M 60 115 A 55 55 0 0 1 16 92"
+                    fill="none"
+                    stroke="rgba(255, 255, 255, 0.35)"
+                    strokeWidth="1.2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+
+                {/* Translucent obsidian glass portal core */}
+                <span
+                  aria-hidden="true"
+                  className="relative w-full h-full rounded-full bg-gradient-to-b from-white/[0.10] via-white/[0.04] to-white/[0.02] backdrop-blur-2xl ring-1 ring-inset ring-white/20 group-hover:ring-sky-200/45 shadow-[0_8px_32px_rgba(0,0,0,0.45),0_0_28px_rgba(148,210,255,0.14)] transition-all duration-300"
+                />
+              </button>
+            </div>
+
             {briefStatusReply && (
-              <div className="mt-6 px-4 py-2 rounded-full bg-white/[0.06] text-xs font-light text-white/85 animate-fade-up">
+              <div className="mt-7 max-w-xs text-xs font-light leading-relaxed text-white/80 animate-fade-up">
                 {briefStatusReply}
               </div>
             )}
 
             {!dnd && backgroundTasks.length > 0 && (
-              <div className="mt-10 w-full space-y-2 max-h-48 overflow-y-auto no-scrollbar">
+              <div className="mt-9 w-full space-y-2 max-h-44 overflow-y-auto no-scrollbar">
                 {backgroundTasks.map((task) => (
                   <div
                     key={task.id}
@@ -691,22 +799,7 @@ export default function App() {
             )}
           </div>
 
-          {/* UNIQUE HOME BUTTON: The Armonía OS Logo Mark -> Directly opens the Listening Interface */}
-          <div className="pb-4 pt-4 flex flex-col items-center justify-center">
-            <button
-              type="button"
-              onClick={() => {
-                setShowOnScreenKeyboard(false);
-                setTextDraft('');
-                setOverlay('live_chat');
-                startManualCapture();
-              }}
-              aria-label="Activate Armonía"
-              className="p-3 text-white/85 hover:text-white active:scale-95 transition duration-300"
-            >
-              <ArmoniaLogoMark className="w-16 h-16" />
-            </button>
-          </div>
+          <div className="h-4" />
         </div>
 
         {/* OVERLAY 1: LISTENING INTERFACE & TAP-TO-EDIT BORDERLESS KEYBOARD */}
@@ -716,9 +809,24 @@ export default function App() {
             className="absolute inset-0 z-30 flex flex-col justify-between px-6 py-8 animate-fade-up"
           >
             <div className="flex items-center justify-between">
-              <span className="text-xs font-light tracking-wider text-white/45">
-                {listeningStatusLabel}
-              </span>
+              <div className="flex items-center gap-2.5">
+                {isCapturingCommand && !showOnScreenKeyboard && (
+                  <span aria-hidden="true" className="flex items-center gap-0.5 h-3.5">
+                    <span className="w-0.5 h-full rounded-full bg-sky-200/80 animate-armonia-eq" />
+                    <span
+                      className="w-0.5 h-full rounded-full bg-sky-200/80 animate-armonia-eq"
+                      style={{ animationDelay: '0.18s' }}
+                    />
+                    <span
+                      className="w-0.5 h-full rounded-full bg-sky-200/80 animate-armonia-eq"
+                      style={{ animationDelay: '0.36s' }}
+                    />
+                  </span>
+                )}
+                <span className="text-xs font-light tracking-wider text-white/50">
+                  {listeningStatusLabel}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -758,36 +866,68 @@ export default function App() {
                 </div>
               ) : !showOnScreenKeyboard ? (
                 <div
+                  role="button"
+                  tabIndex={0}
                   onClick={handleTapTranscriptToEdit}
-                  className="cursor-text py-6 px-2 rounded-2xl transition"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleTapTranscriptToEdit();
+                    }
+                  }}
+                  aria-label="Live transcription. Tap to edit with keyboard."
+                  className="cursor-text py-6 px-3 rounded-2xl hover:bg-white/[0.03] focus-visible:ring-1 focus-visible:ring-white/25 outline-none transition"
                 >
-                  <p className="text-2xl sm:text-3xl font-extralight leading-relaxed text-white/90 min-h-[84px]">
+                  <p className="text-2xl sm:text-3xl font-extralight leading-relaxed text-white/95 min-h-[88px]">
                     {liveTranscript ||
                       textDraft ||
                       (isUsingRecorderFallback
                         ? 'Speak now, then tap Done below...'
                         : isCapturingCommand
-                          ? 'Speak now...'
+                          ? 'Listening — speak naturally...'
                           : 'Tap Listen below to speak, or tap here to type...')}
                   </p>
-                  <p className="mt-4 text-xs font-light text-white/35">
-                    Tap transcription to correct with keyboard
+
+                  {pauseCountdownKey > 0 && (liveTranscript || textDraft) && (
+                    <div className="mt-4 h-[2px] w-full rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        key={pauseCountdownKey}
+                        className="h-full w-full bg-sky-200/75 animate-armonia-pause"
+                      />
+                    </div>
+                  )}
+
+                  <p className="mt-3.5 text-xs font-light text-white/40">
+                    {liveTranscript || textDraft
+                      ? 'Tap text to correct · pauses 2.5s to execute'
+                      : 'Tap transcription anytime to correct with keyboard'}
                   </p>
                 </div>
               ) : (
                 <div className="space-y-4 animate-fade-up">
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    value={textDraft}
-                    onChange={(e) => setTextDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void executePrompt(textDraft);
-                    }}
-                    placeholder="Type intent..."
-                    autoFocus
-                    className="w-full px-4 py-3.5 rounded-2xl bg-white/[0.05] text-lg font-light text-white placeholder:text-white/30 outline-none"
-                  />
+                  <div className="relative flex items-center">
+                    <input
+                      ref={inputRef}
+                      type="text"
+                      value={textDraft}
+                      onChange={(e) => setTextDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void executePrompt(textDraft);
+                      }}
+                      placeholder="Type or correct intent..."
+                      autoFocus
+                      className="w-full pl-4 pr-14 py-3.5 rounded-2xl bg-white/[0.06] text-lg font-light text-white placeholder:text-white/30 outline-none focus:ring-1 focus:ring-white/20"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void executePrompt(textDraft)}
+                      disabled={!textDraft.trim()}
+                      aria-label="Send intent"
+                      className="absolute right-2 w-9 h-9 rounded-full bg-white text-[#0b0e18] hover:bg-white/90 disabled:bg-white/15 disabled:text-white/35 flex items-center justify-center transition active:scale-95"
+                    >
+                      <ArrowUp className="w-4 h-4 stroke-[2.25]" />
+                    </button>
+                  </div>
                   <div className="flex flex-wrap gap-x-4 gap-y-2 px-1">
                     {[
                       'Volume to 50%',
@@ -888,10 +1028,10 @@ export default function App() {
                       type="button"
                       onClick={() => void executePrompt(textDraft)}
                       disabled={!textDraft.trim()}
-                      className="h-10 px-4 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-30 text-white text-xs font-medium flex items-center gap-1.5 transition"
+                      aria-label="Send intent"
+                      className="h-10 w-12 rounded-xl bg-white text-[#0b0e18] hover:bg-white/90 disabled:bg-white/15 disabled:text-white/35 flex items-center justify-center transition active:scale-95"
                     >
-                      <span>Run</span>
-                      <CornerDownLeft className="w-3.5 h-3.5" />
+                      <ArrowUp className="w-4 h-4 stroke-[2.25]" />
                     </button>
                   </div>
                   <div className="pt-2 flex items-center justify-between px-1">
@@ -943,9 +1083,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => void executePrompt(liveTranscript || textDraft)}
-                      className="py-2 px-4 rounded-full bg-white/10 hover:bg-white/20 text-xs font-light tracking-widest uppercase text-white transition"
+                      aria-label="Send intent"
+                      className="w-10 h-10 rounded-full bg-white text-[#0b0e18] hover:bg-white/90 flex items-center justify-center transition active:scale-95"
                     >
-                      Run
+                      <ArrowUp className="w-4 h-4 stroke-[2.25]" />
                     </button>
                   ) : !isCapturingCommand ? (
                     <button
@@ -1041,7 +1182,7 @@ export default function App() {
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-light tracking-wider text-white/45">
-                {briefStatusReply || 'Choose service'}
+                Clarification
               </span>
               <button
                 type="button"
@@ -1052,8 +1193,14 @@ export default function App() {
               </button>
             </div>
 
-            <div className="my-auto space-y-6">
-              {ambiguityOptions.map((opt) => (
+            <div className="my-auto space-y-5">
+              {ambiguityPrompt && (
+                <p className="text-xl font-extralight text-white/95 leading-snug px-1">
+                  {ambiguityPrompt}
+                </p>
+              )}
+              <div className="space-y-3.5">
+                {ambiguityOptions.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
@@ -1076,6 +1223,7 @@ export default function App() {
                   <div className="text-xs font-light text-white/45 mt-1">{opt.description}</div>
                 </button>
               ))}
+              </div>
             </div>
 
             <p className="text-xs font-light text-center text-white/35">
@@ -1225,6 +1373,8 @@ export default function App() {
                         title="Google Maps Navigation"
                         className="w-full flex-1 border-0"
                         loading="lazy"
+                        allowFullScreen
+                        referrerPolicy="no-referrer-when-downgrade"
                         src={`https://www.google.com/maps/embed/v1/place?key=${encodeURIComponent(
                           mapsApiKey
                         )}&q=${encodeURIComponent(String(activeForegroundTask.payload.destination))}`}
@@ -1315,7 +1465,7 @@ export default function App() {
                   setConnectors((prev) =>
                     prev.map((c) => (c.id === pendingAuthConnector.id ? { ...c, connected: true } : c))
                   );
-                  setBriefStatusReply(`${pendingAuthConnector.name} connected`);
+                  setBriefStatusReply('');
                   setPendingAuthConnector(null);
                   setPendingUtteranceAfterAuth('');
                   if (nextAction) {

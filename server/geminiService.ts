@@ -1,13 +1,23 @@
 import { GoogleGenAI } from '@google/genai';
 import type { OSInterpretRequest, OSInterpretationResult } from '../shared/types.js';
 
+const DEPRECATED_MODEL_RE = /^(gemini-(1\.5|2\.0|2\.5|4-argon)|gemini-transcribe-1)/i;
+
+function resolveSafeModel(envValue: string | undefined, fallback: string): string {
+  const trimmed = envValue?.trim();
+  if (!trimmed || DEPRECATED_MODEL_RE.test(trimmed)) {
+    return fallback;
+  }
+  return trimmed;
+}
+
 // 100% Free-Tier current Gemini API models (no deprecated or paid-only models)
 export const FREE_TIER_MODELS = {
-  decision: process.env.GEMINI_DECISION_MODEL || 'gemini-decision-2',
-  primary: process.env.GEMINI_PRIMARY_MODEL || 'gemini-3.5-flash-lite',
-  escalation: process.env.GEMINI_FALLBACK_MODEL || 'gemini-helium',
-  transcribe: process.env.GEMINI_TRANSCRIBE_MODEL || 'gemini-3.5-transcribe',
-  tts: process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts',
+  decision: resolveSafeModel(process.env.GEMINI_DECISION_MODEL, 'gemini-decision-2'),
+  primary: resolveSafeModel(process.env.GEMINI_PRIMARY_MODEL, 'gemini-3.5-flash-lite'),
+  escalation: resolveSafeModel(process.env.GEMINI_FALLBACK_MODEL, 'gemini-helium'),
+  transcribe: resolveSafeModel(process.env.GEMINI_TRANSCRIBE_MODEL, 'gemini-3.5-transcribe'),
+  tts: resolveSafeModel(process.env.GEMINI_TTS_MODEL, 'gemini-3.8-flash-lite-tts'),
 } as const;
 
 const COMMON_HTTP_OPTIONS = {
@@ -416,7 +426,7 @@ function tryExtractAfterDecision(
       const formatted = rawVerb.charAt(0).toUpperCase() + rawVerb.slice(1);
       return {
         intentType: 'category_customization',
-        spokenReply: `${formatted} added.`,
+        spokenReply: '',
         decisionRoute: `${FREE_TIER_MODELS.decision}:category_customization`,
         decisionConfidence: decision.confidence,
         categoryMutation: { operation: 'add', verb: formatted },
@@ -444,7 +454,7 @@ const OS_RESPONSE_SCHEMA = {
     spokenReply: {
       type: 'string',
       description:
-        'Ultra-brief spoken confirmation (0 to 12 words). Use empty string "" when the immediate visual or media action speaks for itself.',
+        'MUST be empty string "" for ALL direct actions (ephemeral_setting, direct_service_execution with a serviceAction, foreground_surface, category_customization, connector_auth). Only provide a concise clarifying question for ambiguous_options or a direct answer for pure informational Learn questions.',
     },
     settingChange: {
       type: 'object',
@@ -540,15 +550,15 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
 
   const systemInstruction = `You are the kernel intelligence of Armonía OS, a minimalist verb-driven mobile operating system with zero app icons and zero settings menus.
 Behavioral laws:
-1. BREVITY: Return spokenReply: "" for settings adjustments and immediate full-screen cinema playback. Keep normal confirmations under 8 words (or up to one crisp sentence for explicit Learn/knowledge questions).
-2. EPHEMERAL SETTINGS: Any volume, brightness, Do Not Disturb, or background color/ambient mood change uses intentType="ephemeral_setting" (put rich dark 6-digit hex colors like "#0d2238" in settingChange.stringValue, or mood keywords in wallpaper_prompt).
-3. BACKGROUND BY DEFAULT: Messaging ("tell my girlfriend I'm coming in 30 minutes"), ride-hailing, and navigation run in the background (openInForeground: false) and surface only as notifications, EXCEPT:
+1. SILENT DIRECT EXECUTION: Armonía OS is intuitive and transparent. For ANY direct action (ephemeral_setting, direct_service_execution with a serviceAction, foreground_surface, category_customization, connector_auth), you MUST return spokenReply: "" so the OS executes silently with zero spoken or written confirmation. ONLY return a concise spokenReply when intentType="ambiguous_options" (asking a brief clarifying question alongside the alternatives) OR when the user explicitly asks an informational knowledge question (e.g., under Learn) with no device or service action to perform.
+2. EPHEMERAL SETTINGS: Any volume, brightness, Do Not Disturb, or background color/ambient mood change uses intentType="ephemeral_setting" with spokenReply: "" (put rich dark 6-digit hex colors like "#0d2238" in settingChange.stringValue, or mood keywords in wallpaper_prompt).
+3. BACKGROUND BY DEFAULT: Messaging ("tell my girlfriend I'm coming in 30 minutes"), ride-hailing, and navigation run in the background (openInForeground: false, spokenReply: "") and surface only as notifications, EXCEPT:
    - Watching a film/video ("watch Blue Forest Tales", "watch Big Buck Bunny", "watch Cosmos Odyssey"): pick the user's preferred connected streaming connector ("cinestream"), match the closest item in mediaCatalog (using its exact streamUrl), and set openInForeground: true with spokenReply: "".
-   - Explicit foreground requests ("show my ride", "show my map", "show my video"): use intentType="foreground_surface" with targetForegroundQuery set to "ride", "map", or "video".
-4. CONTACT AFFINITY: Resolve relationships ("my girlfriend" -> Sofia) from contacts and dispatch silently via preferredConnectorId ("pulsechat").
-5. AMBIGUITY & MULTI-TURN FOLLOW-UPS: When a goal spans distinct modalities ("I want to go home"), return intentType="ambiguous_options" offering Google Maps, RouteFlow Live, and VeloRide (with openInForeground: false so the chosen service runs in the background). When the user follows up on a prior turn (e.g. "Actually make it a ride instead"), resolve it directly using conversation history and dispatch the requested connector.
-6. UNCONNECTED SERVICES: If invoking a connector with connected=false (e.g. "focusnotes"), return intentType="connector_auth" with targetAuthConnectorId="focusnotes".
-7. CUSTOM VERBS: Adding, renaming, or removing verb categories uses intentType="category_customization".`;
+   - Explicit foreground requests ("show my ride", "show my map", "show my video"): use intentType="foreground_surface" with targetForegroundQuery set to "ride", "map", or "video" and spokenReply: "".
+4. CONTACT AFFINITY: Resolve relationships ("my girlfriend" -> Sofia) from contacts and dispatch silently via preferredConnectorId ("pulsechat") with spokenReply: "".
+5. AMBIGUITY & MULTI-TURN FOLLOW-UPS: When a goal is ambiguous or spans distinct modalities ("I want to go home"), return intentType="ambiguous_options" with a brief clarifying question in spokenReply (e.g. "How would you like to head home?") offering Google Maps, RouteFlow Live, and VeloRide (with openInForeground: false so the chosen service runs in the background). When the user follows up on a prior turn with a direct choice (e.g. "Actually make it a ride instead"), resolve it directly using conversation history and dispatch silently (spokenReply: "").
+6. UNCONNECTED SERVICES: If invoking a connector with connected=false (e.g. "focusnotes"), return intentType="connector_auth" with targetAuthConnectorId="focusnotes" and spokenReply: "".
+7. CUSTOM VERBS: Adding, renaming, or removing verb categories uses intentType="category_customization" with spokenReply: "".`;
 
   const compactContext = JSON.stringify({
     volume: req.osContext.volume,

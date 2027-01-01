@@ -24,6 +24,7 @@ interface SpeechRecognitionLike {
 }
 
 const WAKE_WORD_REGEX = /^\s*(armon[ií]a|harmonia)[,:\s]*/i;
+const SPEECH_PAUSE_SUBMIT_MS = 2500;
 
 export function useVoiceEngine(options: {
   volume: number;
@@ -36,6 +37,7 @@ export function useVoiceEngine(options: {
   const [isUsingRecorderFallback, setIsUsingRecorderFallback] = useState(false);
   const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
+  const [pauseCountdownKey, setPauseCountdownKey] = useState(0);
 
   // Store callbacks in refs so parent re-renders NEVER tear down or restart microphone streams
   const onFinalRef = useRef(onFinalUtterance);
@@ -63,6 +65,7 @@ export function useVoiceEngine(options: {
       window.clearTimeout(maxRecordTimerRef.current);
       maxRecordTimerRef.current = null;
     }
+    setPauseCountdownKey(0);
   }, []);
 
   const releaseMediaStream = useCallback(() => {
@@ -260,12 +263,8 @@ export function useVoiceEngine(options: {
 
       // Accumulate all segments from index 0 so earlier words are never dropped mid-sentence
       let fullText = '';
-      let newestIsFinal = false;
       for (let i = 0; i < event.results.length; i++) {
         fullText += event.results[i][0].transcript;
-        if (i === event.results.length - 1 && event.results[i].isFinal) {
-          newestIsFinal = true;
-        }
       }
 
       const trimmed = fullText.trim();
@@ -275,18 +274,20 @@ export function useVoiceEngine(options: {
       latestTranscriptRef.current = cleaned;
       setLiveTranscript(cleaned);
 
-      clearTimers();
-      silenceTimerRef.current = window.setTimeout(
-        () => {
-          if (!editingLockedRef.current && !submittedForSessionRef.current && latestTranscriptRef.current.length > 1) {
-            submittedForSessionRef.current = true;
-            const finalCommand = latestTranscriptRef.current;
-            stopAllCapture();
-            onFinalRef.current(finalCommand);
-          }
-        },
-        newestIsFinal ? 1050 : 1900
-      );
+      // A pause of 2.5 seconds after speech signals the action is complete;
+      // tapping the live transcript cancels this timer and opens the keyboard for correction.
+      if (silenceTimerRef.current) {
+        window.clearTimeout(silenceTimerRef.current);
+      }
+      setPauseCountdownKey((k) => k + 1);
+      silenceTimerRef.current = window.setTimeout(() => {
+        if (!editingLockedRef.current && !submittedForSessionRef.current && latestTranscriptRef.current.length > 1) {
+          submittedForSessionRef.current = true;
+          const finalCommand = latestTranscriptRef.current;
+          stopAllCapture();
+          onFinalRef.current(finalCommand);
+        }
+      }, SPEECH_PAUSE_SUBMIT_MS);
     };
 
     rec.onerror = (ev: { error: string }) => {
@@ -317,15 +318,23 @@ export function useVoiceEngine(options: {
       lastMicReleaseTimeRef.current = Date.now();
       setIsCapturingCommand(false);
 
+      // If recognition ends early while we have a transcript, preserve the 2.5s pause window
+      // so the user always has time to read the live transcription and tap to correct if needed.
       if (
         !editingLockedRef.current &&
         !submittedForSessionRef.current &&
-        latestTranscriptRef.current.trim().length > 1
+        latestTranscriptRef.current.trim().length > 1 &&
+        !silenceTimerRef.current
       ) {
-        clearTimers();
-        submittedForSessionRef.current = true;
-        const finalCommand = latestTranscriptRef.current.trim();
-        onFinalRef.current(finalCommand);
+        setPauseCountdownKey((k) => k + 1);
+        silenceTimerRef.current = window.setTimeout(() => {
+          if (!editingLockedRef.current && !submittedForSessionRef.current && latestTranscriptRef.current.trim().length > 1) {
+            submittedForSessionRef.current = true;
+            const finalCommand = latestTranscriptRef.current.trim();
+            clearTimers();
+            onFinalRef.current(finalCommand);
+          }
+        }, SPEECH_PAUSE_SUBMIT_MS);
       }
     };
 
@@ -417,6 +426,7 @@ export function useVoiceEngine(options: {
     isUsingRecorderFallback,
     isTranscribingAudio,
     liveTranscript,
+    pauseCountdownKey,
     setLiveTranscript,
     startManualCapture,
     finishRecorderCaptureNow,
