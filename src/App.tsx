@@ -526,7 +526,7 @@ export default function App() {
           zeroOutputTokenSaved: true,
           offlineHandled: false,
         });
-        if (data.shouldSuggest && data.score >= 0.8 && data.confidence >= 0.86) {
+        if (data.shouldSuggest && data.score >= 0.8 && data.confidence >= 0.82) {
           setProactiveWhisper(data);
         }
       })
@@ -587,6 +587,7 @@ export default function App() {
     isAmbientCapture,
     isUsingRecorderFallback,
     isTranscribingAudio,
+    isReviewingTranscript,
     liveTranscript,
     pauseCountdownKey,
     setLiveTranscript,
@@ -1583,12 +1584,16 @@ export default function App() {
 
         {/* Discrete Boundaryless Ambient Live Voice Indicator (icon-only until speech arrives) */}
         {overlay !== 'live_chat' &&
-          (isAmbientCapture || isCapturingCommand || isTranscribingAudio || isProcessing) &&
+          (isAmbientCapture ||
+            isCapturingCommand ||
+            isTranscribingAudio ||
+            isReviewingTranscript ||
+            isProcessing) &&
           (() => {
             const transcriptText = isProcessing
               ? resolvingUtterance || 'Resolving...'
               : isTranscribingAudio
-                ? 'Transcribing...'
+                ? liveTranscript.trim() || 'Transcribing...'
                 : liveTranscript.trim();
             const hasText = Boolean(transcriptText);
             return (
@@ -1626,6 +1631,11 @@ export default function App() {
                         aria-hidden="true"
                         className="w-2 h-2 rounded-full bg-sky-200 animate-pulse shrink-0"
                       />
+                    ) : isReviewingTranscript ? (
+                      <span
+                        aria-hidden="true"
+                        className="w-2 h-2 rounded-full bg-sky-200/90 shrink-0"
+                      />
                     ) : (
                       <span aria-hidden="true" className="flex items-center gap-0.5 h-3.5 shrink-0">
                         <span className="w-0.5 h-full rounded-full bg-sky-200/90 animate-armonia-eq" />
@@ -1641,24 +1651,27 @@ export default function App() {
                     )}
 
                     {hasText && (
-                      <span className="flex-1 min-w-0 text-left text-xs sm:text-sm font-light text-white/92 truncate">
+                      <span className="flex-1 min-w-0 text-left text-xs sm:text-sm font-light leading-snug text-white/95 break-words">
                         {transcriptText}
                       </span>
                     )}
 
-                    {!isProcessing && !isTranscribingAudio && isUsingRecorderFallback && (
-                      <button
-                        type="button"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          finishRecorderCaptureNow();
-                        }}
-                        className="px-1.5 py-0.5 text-[11px] font-light uppercase tracking-widest text-white/80 hover:text-white shrink-0 transition"
-                      >
-                        Done
-                      </button>
-                    )}
+                    {!isProcessing &&
+                      !isTranscribingAudio &&
+                      !isReviewingTranscript &&
+                      isUsingRecorderFallback && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            finishRecorderCaptureNow();
+                          }}
+                          className="px-1.5 py-0.5 text-[11px] font-light uppercase tracking-widest text-white/80 hover:text-white shrink-0 transition"
+                        >
+                          Done
+                        </button>
+                      )}
 
                     {!isProcessing && !isTranscribingAudio && liveTranscript.trim() && (
                       <button
@@ -1681,14 +1694,14 @@ export default function App() {
           })()}
 
         {mapsQuotaExceeded && (
-          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2 text-xs md:text-sm text-center shrink-0 z-50 shadow-sm w-full">
+          <div className="bg-white/[0.06] text-white/80 backdrop-blur-md px-4 py-2 text-xs md:text-sm text-center shrink-0 z-50 w-full">
             <span>
               Google Maps Platform quota reached. If you are the app owner, visit{' '}
               <a
                 href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="underline font-semibold text-amber-950 hover:text-amber-800"
+                className="underline font-normal text-white hover:text-white/90"
               >
                 maps developer site
               </a>{' '}
@@ -1777,10 +1790,10 @@ export default function App() {
                 showDate={settings.showDate}
               />
 
-              {/* Whisper-Quiet 1-Line Proactive Routine (only when confidence >= 0.86 and !dnd) */}
+              {/* Whisper-Quiet 1-Line Proactive Routine (only when confidence >= 0.82 and !dnd) */}
               {!dnd &&
                 proactiveWhisper?.shouldSuggest &&
-                proactiveWhisper.confidence >= 0.86 &&
+                proactiveWhisper.confidence >= 0.82 &&
                 proactiveWhisper.label && (
                   <div className="mt-3 flex items-center justify-center gap-2 max-w-xs animate-fade-up">
                     <button
@@ -1983,7 +1996,9 @@ export default function App() {
                     <ArmoniaLogoMark className="w-12 h-12" />
                   </div>
                   <p className="text-2xl font-extralight text-white/90 max-w-xs leading-relaxed">
-                    {isTranscribingAudio ? 'Transcribing audio...' : resolvingUtterance}
+                    {isTranscribingAudio
+                      ? liveTranscript.trim() || 'Transcribing audio...'
+                      : resolvingUtterance}
                   </p>
                   <button
                     type="button"

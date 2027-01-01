@@ -216,7 +216,7 @@ async function runChecks() {
     throw new Error(`Check 8 FAILED: Unexpected Memory Vault answer: "${memJson.answer || ''}"`);
   }
   console.log(
-    `[PASS] 8/9 Live Personal Memory Vault query succeeded (model=${memJson.model}, matched=${(memJson.matchedIds || []).join(',')}).`
+    `[PASS] 8/9 Live Personal Memory Vault query succeeded (model=${memJson.model}, matched=${(memJson.matchedItemIds || []).join(',')}).`
   );
 
   // Check 9: Live server-minted Ephemeral Token check for gemini-live-1

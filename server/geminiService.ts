@@ -54,6 +54,7 @@ const COMMON_HTTP_OPTIONS = {
 };
 
 let cachedV1Client: GoogleGenAI | null = null;
+let cachedV1BetaClient: GoogleGenAI | null = null;
 let cachedDecisionsClient: GoogleGenAI | null = null;
 let cachedAudioClient: GoogleGenAI | null = null;
 
@@ -87,6 +88,21 @@ function getV1Client(): GoogleGenAI {
     });
   }
   return cachedV1Client;
+}
+
+/**
+ * Shared v1beta client for grounded Gemini Interactions tool calls
+ * (google_maps, google_search, url_context on gemini-helium).
+ */
+function getV1BetaClient(): GoogleGenAI {
+  if (!cachedV1BetaClient) {
+    cachedV1BetaClient = new GoogleGenAI({
+      apiKey: requireApiKey(),
+      apiVersion: 'v1beta',
+      httpOptions: COMMON_HTTP_OPTIONS,
+    });
+  }
+  return cachedV1BetaClient;
 }
 
 /**
@@ -1327,7 +1343,8 @@ async function runMapsGroundedQuery(
   req: OSInterpretRequest,
   decision?: DecisionRoutingResult | null
 ): Promise<OSInterpretationResult> {
-  const ai = getV1Client();
+  const betaAi = getV1BetaClient();
+  const v1Ai = getV1Client();
   const loc = req.osContext.userLocation;
   const mapsTool: Record<string, unknown> = { type: 'google_maps' };
   if (
@@ -1341,40 +1358,78 @@ async function runMapsGroundedQuery(
     mapsTool.longitude = loc.longitude;
   }
 
-  const interaction = await createInteractionWithTimeout(
-    ai,
-    {
-      model: FREE_TIER_MODELS.primary,
-      system_instruction:
-        'You are Armonía OS local discovery intelligence. Give a crisp, helpful 2-3 sentence summary of the top matching real-world places using Google Maps grounding. Avoid markdown tables or excessive formatting.',
-      input: loc
-        ? `${cleanUtterance}`
-        : `${cleanUtterance} (Default reference area if no location specified: ${req.osContext.homeAddress})`,
-      tools: [mapsTool],
-      generation_config: { thinking_level: 'minimal' },
-      store: false,
-    },
-    12500
-  );
+  const mapsInput = loc
+    ? `${cleanUtterance}`
+    : `${cleanUtterance} (Default reference area if no location specified: ${req.osContext.homeAddress})`;
 
-  const places = extractMapsPlaces(interaction.steps);
-  const summary = (interaction.output_text || '').trim() || 'Here are the closest places found via Google Maps.';
+  try {
+    const interaction = await createInteractionWithTimeout(
+      betaAi,
+      {
+        model: FREE_TIER_MODELS.escalation,
+        system_instruction:
+          'You are Armonía OS local discovery intelligence. Give a crisp, helpful 2-3 sentence summary of the top matching real-world places using Google Maps grounding. Avoid markdown tables or excessive formatting.',
+        input: mapsInput,
+        tools: [mapsTool],
+        store: false,
+      },
+      12500
+    );
 
-  return {
-    intentType: 'grounded_response',
-    spokenReply: '',
-    decisionRoute: decision
-      ? `${FREE_TIER_MODELS.decision}:maps_discovery->${FREE_TIER_MODELS.primary}+google_maps`
-      : `${FREE_TIER_MODELS.primary}+google_maps`,
-    decisionConfidence: decision?.confidence,
-    interactionId: interaction.id,
-    groundedResponse: {
-      kind: 'maps',
-      title: cleanUtterance,
-      summary,
-      places,
-    },
-  };
+    const places = extractMapsPlaces(interaction.steps);
+    const summary = (interaction.output_text || '').trim() || 'Here are the closest places found via Google Maps.';
+
+    return {
+      intentType: 'grounded_response',
+      spokenReply: '',
+      decisionRoute: decision
+        ? `${FREE_TIER_MODELS.decision}:maps_discovery->${FREE_TIER_MODELS.escalation}+google_maps`
+        : `${FREE_TIER_MODELS.escalation}+google_maps`,
+      decisionConfidence: decision?.confidence,
+      interactionId: interaction.id,
+      groundedResponse: {
+        kind: 'maps',
+        title: cleanUtterance,
+        summary,
+        places,
+      },
+    };
+  } catch (mapsErr) {
+    console.warn('[geminiService] Google Maps grounding unavailable; falling back to Gemini 3.5 Flash-Lite:', mapsErr);
+    const status = extractHttpStatus(mapsErr);
+    const fallbackNotice =
+      status === 429
+        ? 'Live Google Maps quota temporarily throttled — answered directly via Gemini 3.5 Flash-Lite.'
+        : 'Live Google Maps grounding timed out; answered directly via Gemini 3.5 Flash-Lite.';
+    const fallbackInteraction = await createInteractionWithTimeout(
+      v1Ai,
+      {
+        model: FREE_TIER_MODELS.primary,
+        system_instruction:
+          'You are Armonía OS local discovery intelligence. Give a helpful 2-3 sentence response naming likely real-world areas or types of places to check. Avoid markdown tables.',
+        input: mapsInput,
+        store: false,
+      },
+      8000
+    );
+    const summary = (fallbackInteraction.output_text || '').trim() || 'Unable to look up nearby places right now.';
+    return {
+      intentType: 'grounded_response',
+      spokenReply: '',
+      decisionRoute: decision
+        ? `${FREE_TIER_MODELS.decision}:maps_discovery->${FREE_TIER_MODELS.primary}:maps-fallback`
+        : `${FREE_TIER_MODELS.primary}:maps-fallback`,
+      decisionConfidence: decision?.confidence,
+      interactionId: fallbackInteraction.id,
+      groundedResponse: {
+        kind: 'maps',
+        title: cleanUtterance,
+        summary,
+        places: [],
+        fallbackNotice,
+      },
+    };
+  }
 }
 
 /**
@@ -1386,6 +1441,7 @@ async function runWebOrUrlGroundedQuery(
   youtubeVideoId: string | null,
   decision?: DecisionRoutingResult | null
 ): Promise<OSInterpretationResult> {
+  const betaAi = getV1BetaClient();
   const ai = getV1Client();
 
   // Case A: Direct YouTube URL — play immediately unless user explicitly asks to summarize/explain/analyze
@@ -1415,16 +1471,16 @@ async function runWebOrUrlGroundedQuery(
     // User asked to summarize/analyze a YouTube URL -> use url_context only (never block on google_search)
     try {
       const interaction = await createInteractionWithTimeout(
-        ai,
+        betaAi,
         {
-          model: FREE_TIER_MODELS.primary,
+          model: FREE_TIER_MODELS.escalation,
           system_instruction:
             'You are Armonía OS video intelligence. Summarize this public YouTube video clearly in 2-4 concise plain sentences. No fluff.',
           input: cleanUtterance,
           tools: [{ type: 'url_context' }],
           store: false,
         },
-        7000
+        12500
       );
       const sources = extractSearchCitations(interaction.steps);
       if (!sources.some((s) => s.url === watchUrl)) {
@@ -1433,7 +1489,7 @@ async function runWebOrUrlGroundedQuery(
       return {
         intentType: 'grounded_response',
         spokenReply: '',
-        decisionRoute: `${FREE_TIER_MODELS.primary}+youtube+url_context`,
+        decisionRoute: `${FREE_TIER_MODELS.escalation}+youtube+url_context`,
         interactionId: interaction.id,
         groundedResponse: {
           kind: 'youtube',
@@ -1466,16 +1522,16 @@ async function runWebOrUrlGroundedQuery(
   if (urls.length > 0) {
     try {
       const interaction = await createInteractionWithTimeout(
-        ai,
+        betaAi,
         {
-          model: FREE_TIER_MODELS.primary,
+          model: FREE_TIER_MODELS.escalation,
           system_instruction:
             'You are Armonía OS web reader. Summarize the requested webpage clearly in 2-4 concise plain sentences grounded in the page content. No preamble.',
           input: cleanUtterance,
           tools: [{ type: 'url_context' }],
           store: false,
         },
-        8000
+        12500
       );
       const sources = extractSearchCitations(interaction.steps);
       for (const rawUrl of urls) {
@@ -1486,7 +1542,7 @@ async function runWebOrUrlGroundedQuery(
       return {
         intentType: 'grounded_response',
         spokenReply: '',
-        decisionRoute: `${FREE_TIER_MODELS.primary}+url_context`,
+        decisionRoute: `${FREE_TIER_MODELS.escalation}+url_context`,
         interactionId: interaction.id,
         groundedResponse: {
           kind: 'url_context',
@@ -1514,14 +1570,13 @@ async function runWebOrUrlGroundedQuery(
   // Case C: Live Google Search Grounding with seamless Gemini Flash-Lite knowledge fallback inside GroundedResultOverlay
   try {
     const interaction = await createInteractionWithTimeout(
-      ai,
+      betaAi,
       {
-        model: FREE_TIER_MODELS.primary,
+        model: FREE_TIER_MODELS.escalation,
         system_instruction:
           'You are Armonía OS knowledge intelligence. Answer clearly and concisely in 2-4 plain sentences grounded in live web sources. No fluff, no preamble.',
         input: cleanUtterance,
         tools: [{ type: 'google_search' }],
-        generation_config: { thinking_level: 'minimal' },
         store: false,
       },
       12500
@@ -1534,8 +1589,8 @@ async function runWebOrUrlGroundedQuery(
       intentType: 'grounded_response',
       spokenReply: summary.split(/(?<=[.!?])\s+/).slice(0, 2).join(' '),
       decisionRoute: decision
-        ? `${FREE_TIER_MODELS.decision}:${decision.route}->${FREE_TIER_MODELS.primary}+google_search`
-        : `${FREE_TIER_MODELS.primary}+google_search`,
+        ? `${FREE_TIER_MODELS.decision}:${decision.route}->${FREE_TIER_MODELS.escalation}+google_search`
+        : `${FREE_TIER_MODELS.escalation}+google_search`,
       decisionConfidence: decision?.confidence,
       interactionId: interaction.id,
       groundedResponse: {
@@ -2739,10 +2794,8 @@ export async function evaluateProactiveRoutine(
   const suggestAnswer = result.answers?.should_suggest;
   const choiceAnswer = result.answers?.routine_choice;
   const score = suggestAnswer?.type === 'noul' ? suggestAnswer.noul : 0;
-  const confidence =
-    suggestAnswer?.type === 'noul' && choiceAnswer?.type === 'choice'
-      ? Math.min(suggestAnswer.confidence, choiceAnswer.confidence)
-      : suggestAnswer?.confidence ?? 0;
+  const suggestConfidence = suggestAnswer?.type === 'noul' ? suggestAnswer.confidence : 0;
+  const confidence = Number(Math.max(score, suggestConfidence).toFixed(4));
 
   const chosen = choiceAnswer?.type === 'choice' ? (choiceAnswer.choice as ProactiveRoutineId) : undefined;
 
@@ -2774,7 +2827,12 @@ export async function evaluateProactiveRoutine(
   };
 
   const spec = chosen && routineSpecs[chosen] ? routineSpecs[chosen] : undefined;
-  const shouldSuggest = Boolean(spec?.eligible && score >= 0.8 && confidence >= 0.8);
+  const shouldSuggest = Boolean(
+    spec?.eligible &&
+      suggestAnswer?.type === 'noul' &&
+      suggestAnswer.noul >= 0.82 &&
+      suggestAnswer.confidence >= 0.78
+  );
 
   return {
     shouldSuggest,

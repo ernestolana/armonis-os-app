@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 const WAKE_WORD_REGEX = /^\s*(armon[ií]a|harmonia)[,:\s]*/i;
 const SPEECH_PAUSE_SUBMIT_MS = 2500;
+const POST_TRANSCRIPT_REVIEW_MS = 500;
 
 export interface ManualCaptureOptions {
   /** If set (e.g. 3000), auto-closes listening silently if no speech starts within this window. */
@@ -48,6 +49,7 @@ export function useVoiceEngine(options: {
   const [isAmbientCapture, setIsAmbientCapture] = useState(false);
   const [isUsingRecorderFallback, setIsUsingRecorderFallback] = useState(false);
   const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
+  const [isReviewingTranscript, setIsReviewingTranscript] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
   const [pauseCountdownKey, setPauseCountdownKey] = useState(0);
   const [ambientWindowKey, setAmbientWindowKey] = useState(0);
@@ -69,7 +71,9 @@ export function useVoiceEngine(options: {
   const audioChunksRef = useRef<Blob[]>([]);
   const noSpeechTimerRef = useRef<number | null>(null);
   const maxRecordTimerRef = useRef<number | null>(null);
+  const submitDelayTimerRef = useRef<number | null>(null);
   const transcribeAbortRef = useRef<AbortController | null>(null);
+  const interimAbortRef = useRef<AbortController | null>(null);
 
   const sessionIdRef = useRef(0);
   const silentFallbackRef = useRef(false);
@@ -82,6 +86,14 @@ export function useVoiceEngine(options: {
   const lastMicReleaseTimeRef = useRef(0);
   const interimInFlightRef = useRef(false);
   const lastInterimAtRef = useRef(0);
+
+  const clearSubmitDelay = useCallback(() => {
+    if (submitDelayTimerRef.current) {
+      window.clearTimeout(submitDelayTimerRef.current);
+      submitDelayTimerRef.current = null;
+    }
+    setIsReviewingTranscript(false);
+  }, []);
 
   const clearTimersAndVad = useCallback(() => {
     if (noSpeechTimerRef.current) {
@@ -105,13 +117,21 @@ export function useVoiceEngine(options: {
     setAmbientWindowKey(0);
   }, []);
 
+  const abortInterimTranscription = useCallback(() => {
+    if (interimAbortRef.current) {
+      interimAbortRef.current.abort();
+      interimAbortRef.current = null;
+    }
+    interimInFlightRef.current = false;
+  }, []);
+
   const abortTranscription = useCallback(() => {
+    abortInterimTranscription();
     if (transcribeAbortRef.current) {
       transcribeAbortRef.current.abort();
       transcribeAbortRef.current = null;
     }
-    interimInFlightRef.current = false;
-  }, []);
+  }, [abortInterimTranscription]);
 
   const releaseMediaStream = useCallback(() => {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -140,13 +160,14 @@ export function useVoiceEngine(options: {
 
   const stopAllCapture = useCallback(() => {
     discardSessionRef.current = true;
+    clearSubmitDelay();
     abortTranscription();
     clearTimersAndVad();
     releaseMediaStream();
     setIsCapturingCommand(false);
     setIsAmbientCapture(false);
     setIsTranscribingAudio(false);
-  }, [abortTranscription, clearTimersAndVad, releaseMediaStream]);
+  }, [abortTranscription, clearSubmitDelay, clearTimersAndVad, releaseMediaStream]);
 
   const requestTranscription = useCallback(
     async (blob: Blob, mimeType: string, signal?: AbortSignal): Promise<string> => {
@@ -205,7 +226,7 @@ export function useVoiceEngine(options: {
    * Starts a completely silent voice capture session (zero OS beeps or chimes on start or receipt).
    * - Uses getUserMedia + MediaRecorder + zero-output AnalyserNode VAD + Gemini Transcribe 1.
    * - When `ambientWindowMs` is provided (e.g. 3000ms), silently closes if no voice arrives in 3s.
-   * - Once speech starts, streams discrete interim transcripts and auto-submits cleanly on natural pause.
+   * - Once speech starts, streams discrete interim transcripts and holds the completed transcript for 0.5s before executing.
    */
   const startManualCapture = useCallback(
     (captureOptions?: ManualCaptureOptions) => {
@@ -225,6 +246,7 @@ export function useVoiceEngine(options: {
       interimInFlightRef.current = false;
       lastInterimAtRef.current = 0;
       setLiveTranscript('');
+      setIsReviewingTranscript(false);
       setIsAmbientCapture(Boolean(ambientWindowMs));
 
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
@@ -276,6 +298,7 @@ export function useVoiceEngine(options: {
             const chunks = [...audioChunksRef.current];
             audioChunksRef.current = [];
             clearTimersAndVad();
+            abortInterimTranscription();
             releaseMediaStream();
             setIsCapturingCommand(false);
 
@@ -307,21 +330,43 @@ export function useVoiceEngine(options: {
 
             try {
               const cleaned = await requestTranscription(blob, activeMime, controller.signal);
-              if (mySessionId !== sessionIdRef.current || editingLockedRef.current) {
+              if (
+                mySessionId !== sessionIdRef.current ||
+                editingLockedRef.current ||
+                discardSessionRef.current
+              ) {
                 return;
               }
               if (cleaned) {
                 latestTranscriptRef.current = cleaned;
                 setLiveTranscript(cleaned);
-                submittedForSessionRef.current = true;
-                setIsAmbientCapture(false);
-                onFinalRef.current(cleaned);
+                setIsTranscribingAudio(false);
+                setIsReviewingTranscript(true);
+
+                // Leave a clean 0.5s review gap so the full transcript renders visibly before the action runs
+                submitDelayTimerRef.current = window.setTimeout(() => {
+                  submitDelayTimerRef.current = null;
+                  if (
+                    mySessionId !== sessionIdRef.current ||
+                    editingLockedRef.current ||
+                    discardSessionRef.current
+                  ) {
+                    return;
+                  }
+                  submittedForSessionRef.current = true;
+                  setIsReviewingTranscript(false);
+                  setIsAmbientCapture(false);
+                  onFinalRef.current(cleaned);
+                }, POST_TRANSCRIPT_REVIEW_MS);
               } else {
+                setIsTranscribingAudio(false);
                 setIsAmbientCapture(false);
                 if (!silentFallbackRef.current) onFallbackRef.current();
               }
             } catch {
               if (mySessionId === sessionIdRef.current) {
+                setIsTranscribingAudio(false);
+                setIsReviewingTranscript(false);
                 setIsAmbientCapture(false);
                 if (!editingLockedRef.current && !silentFallbackRef.current) {
                   onFallbackRef.current();
@@ -331,14 +376,11 @@ export function useVoiceEngine(options: {
               if (transcribeAbortRef.current === controller) {
                 transcribeAbortRef.current = null;
               }
-              if (mySessionId === sessionIdRef.current) {
-                setIsTranscribingAudio(false);
-              }
             }
           };
 
-          // Collect 250ms timeslices for smooth live interim previews
-          recorder.start(250);
+          // Collect 150ms timeslices for lower-latency live interim previews
+          recorder.start(150);
 
           if (ambientWindowMs && ambientWindowMs > 0) {
             setAmbientWindowKey((k) => k + 1);
@@ -397,8 +439,8 @@ export function useVoiceEngine(options: {
               let pauseNotified = false;
 
               const postSpeechPauseMs = Math.min(
-                Math.max(speechPauseMsRef.current - 1100, 950),
-                1600
+                Math.max(speechPauseMsRef.current - 1600, 650),
+                1000
               );
 
               vadIntervalRef.current = window.setInterval(() => {
@@ -449,24 +491,27 @@ export function useVoiceEngine(options: {
                   }
                 }
 
-                // Trigger non-blocking discrete live interim transcript while speaking
+                // Trigger non-blocking, responsive live interim transcript while speaking
                 if (
                   speechDetectedRef.current &&
                   !interimInFlightRef.current &&
-                  now - speechStartAt >= 1100 &&
-                  now - lastInterimAtRef.current >= 1500 &&
-                  audioChunksRef.current.length >= 3
+                  now - speechStartAt >= 450 &&
+                  now - lastInterimAtRef.current >= 700 &&
+                  audioChunksRef.current.length >= 2
                 ) {
                   const snapBlob = new Blob([...audioChunksRef.current], { type: activeMime });
-                  if (snapBlob.size >= 1200) {
+                  if (snapBlob.size >= 600) {
                     interimInFlightRef.current = true;
                     lastInterimAtRef.current = now;
-                    void requestTranscription(snapBlob, activeMime)
+                    const interimController = new AbortController();
+                    interimAbortRef.current = interimController;
+                    void requestTranscription(snapBlob, activeMime, interimController.signal)
                       .then((partial) => {
                         if (
                           mySessionId === sessionIdRef.current &&
                           !editingLockedRef.current &&
                           !submittedForSessionRef.current &&
+                          !discardSessionRef.current &&
                           partial
                         ) {
                           latestTranscriptRef.current = partial;
@@ -475,15 +520,18 @@ export function useVoiceEngine(options: {
                       })
                       .catch(() => {})
                       .finally(() => {
+                        if (interimAbortRef.current === interimController) {
+                          interimAbortRef.current = null;
+                        }
                         interimInFlightRef.current = false;
                       });
                   }
                 }
 
-                // Detect natural end-of-speech pause -> silently stop recorder and execute
+                // Detect natural end-of-speech pause -> silently stop recorder and finalize
                 if (speechDetectedRef.current && lastVoiceAt > 0) {
                   const silentFor = now - lastVoiceAt;
-                  if (silentFor >= 350 && !pauseNotified) {
+                  if (silentFor >= 300 && !pauseNotified) {
                     pauseNotified = true;
                     setPauseCountdownKey((k) => k + 1);
                   }
@@ -511,7 +559,7 @@ export function useVoiceEngine(options: {
 
       void startSilentPipeline();
     },
-    [clearTimersAndVad, releaseMediaStream, requestTranscription, stopAllCapture]
+    [abortInterimTranscription, clearTimersAndVad, releaseMediaStream, requestTranscription, stopAllCapture]
   );
 
   const pauseForManualEdit = useCallback(() => {
@@ -590,6 +638,7 @@ export function useVoiceEngine(options: {
     isAmbientCapture,
     isUsingRecorderFallback,
     isTranscribingAudio,
+    isReviewingTranscript,
     liveTranscript,
     pauseCountdownKey,
     ambientWindowKey,
