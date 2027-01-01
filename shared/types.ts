@@ -249,6 +249,22 @@ export interface VisionAnalysisResponse {
   model: string;
 }
 
+export type OSNavigationAction =
+  | 'exit_current'
+  | 'minimize_to_background'
+  | 'go_home'
+  | 'go_back'
+  | 'show_running_actions'
+  | 'clear_all_tasks'
+  | 'open_categories'
+  | 'open_keyboard'
+  | 'switch_task';
+
+export interface OSNavigationDirective {
+  action: OSNavigationAction;
+  targetQuery?: string;
+}
+
 export interface OSInterpretationResult {
   intentType:
     | 'ephemeral_setting'
@@ -258,7 +274,8 @@ export interface OSInterpretationResult {
     | 'category_customization'
     | 'connector_auth'
     | 'grounded_response'
-    | 'camera_action';
+    | 'camera_action'
+    | 'os_navigation';
   spokenReply: string;
   decisionRoute?: string;
   settingChange?: EphemeralSettingMutation;
@@ -269,6 +286,7 @@ export interface OSInterpretationResult {
   targetAuthConnectorId?: string;
   groundedResponse?: GroundedResponsePayload;
   cameraAction?: CameraLaunchDirective;
+  osNavigation?: OSNavigationDirective;
   interactionId?: string;
   ambientGradient?: string;
   decisionConfidence?: number;

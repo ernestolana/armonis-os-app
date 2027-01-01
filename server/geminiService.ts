@@ -6,6 +6,7 @@ import type {
   GroundedSourceLink,
   OSInterpretRequest,
   OSInterpretationResult,
+  OSNavigationDirective,
   OSSettingKey,
   SemanticSettingMatch,
   VisionAnalysisRequest,
@@ -167,6 +168,7 @@ interface DecisionRoutingResult {
     | 'maps_discovery'
     | 'youtube_media'
     | 'camera_vision'
+    | 'os_navigation'
     | 'web_grounding'
     | 'service_action';
   confidence: number;
@@ -334,10 +336,12 @@ async function classifyWithDecision2(
                 'Searching for, playing, or watching a video, music stream, tutorial, or channel on YouTube (NOT local demo films Blue Forest Tales or Cosmos Odyssey).',
               camera_vision:
                 'Opening the camera, taking a photo or selfie, recording a video, switching main/selfie camera, live translating text via camera, scanning a document/receipt/sign, or asking what is in front of the camera.',
+              os_navigation:
+                'Navigating the OS itself: exiting, quitting, closing, or terminating the current screen or running task ("exit", "end service", "close map", "stop navigation"), minimizing to background ("background", "minimize", "go back", "home screen"), viewing running actions ("show me running actions", "what is running", "task switcher"), closing all tasks ("close all"), opening categories ("show categories"), switching between tasks ("next task", "switch to ride"), or opening the keyboard.',
               web_grounding:
                 'Asking factual knowledge questions, current news, live weather, science explanations, or summarizing a public web URL.',
               service_action:
-                'Invoking a personal service: sending a message to a contact, navigating home ("I want to go home"), hailing a ride, watching demo films (Blue Forest Tales, Cosmos Odyssey), taking notes, or contextual follow-up refinement.',
+                'Invoking a personal service: sending a message to a contact, navigating home ("I want to go home", "drive home"), hailing a ride, watching demo films (Blue Forest Tales, Cosmos Odyssey), taking notes, or contextual follow-up refinement.',
             },
           },
           needs_helium: {
@@ -348,7 +352,7 @@ async function classifyWithDecision2(
               true_description:
                 'Open-ended knowledge question, multi-constraint request, or ambiguous follow-up requiring nuanced reasoning.',
               false_description:
-                'Direct OS setting adjustment, single-service dispatch, straightforward verb customization, or simple foreground summon.',
+                'Direct OS setting adjustment, single-service dispatch, straightforward verb customization, OS navigation, or simple foreground summon.',
             },
           },
         },
@@ -371,6 +375,7 @@ async function classifyWithDecision2(
     routeAnswer.choice === 'maps_discovery' ||
     routeAnswer.choice === 'youtube_media' ||
     routeAnswer.choice === 'camera_vision' ||
+    routeAnswer.choice === 'os_navigation' ||
     routeAnswer.choice === 'web_grounding' ||
     routeAnswer.choice === 'service_action'
       ? routeAnswer.choice
@@ -1531,6 +1536,12 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
     console.warn('[geminiService] Decisions API unavailable for pre-routing; proceeding to Interactions API:', decisionErr);
   }
 
+  // Instant fast-path for OS navigation commands ("exit", "show me running actions", "background", "close all", "categories", "go back")
+  const directOSNav = tryExtractOSNavigationCommand(cleanUtterance, decision);
+  if (directOSNav) {
+    return directOSNav;
+  }
+
   // Instant fast-path for explicit Google Maps driving/directions/open-map commands
   const directMapsNav = tryExtractDirectMapsNavigation(cleanUtterance, req, decision);
   if (directMapsNav) {
@@ -1555,6 +1566,36 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
     const fastHandled = tryExtractAfterDecision(cleanUtterance, req, decision);
     if (fastHandled) {
       return fastHandled;
+    }
+
+    // Natural OS navigation fallback when Decision 2 routes phrasing like "I'm done with this" or "what tasks are open?"
+    if (decision.route === 'os_navigation' && decision.confidence >= 0.72) {
+      const lowerNav = cleanUtterance.toLowerCase();
+      let navDirective: OSNavigationDirective = { action: 'exit_current' };
+      if (/\b(running|active|open|recent|switcher|tasks?|actions?)\b/.test(lowerNav) && !/\b(clear|close|end|stop|kill|terminate)\b/.test(lowerNav)) {
+        navDirective = { action: 'show_running_actions' };
+      } else if (/\b(all|everything|every)\b/.test(lowerNav) && /\b(close|end|stop|clear|kill|terminate|exit)\b/.test(lowerNav)) {
+        navDirective = { action: 'clear_all_tasks' };
+      } else if (/\b(background|minimize|hide)\b/.test(lowerNav)) {
+        navDirective = { action: 'minimize_to_background' };
+      } else if (/\b(home\s+screen|launcher|desktop)\b/.test(lowerNav)) {
+        navDirective = { action: 'go_home' };
+      } else if (/\b(back|previous)\b/.test(lowerNav)) {
+        navDirective = { action: 'go_back' };
+      } else if (/\b(categor|verb|menu)\b/.test(lowerNav)) {
+        navDirective = { action: 'open_categories' };
+      } else if (/\b(keyboard|type)\b/.test(lowerNav)) {
+        navDirective = { action: 'open_keyboard' };
+      } else if (/\b(switch|next|resume)\b/.test(lowerNav)) {
+        navDirective = { action: 'switch_task', targetQuery: cleanUtterance };
+      }
+      return {
+        intentType: 'os_navigation',
+        spokenReply: '',
+        decisionRoute: `${FREE_TIER_MODELS.decision}:os_navigation->${navDirective.action}`,
+        decisionConfidence: decision.confidence,
+        osNavigation: navDirective,
+      };
     }
 
     // Camera / Vision fallback when Decision 2 routes natural visual queries ("what plant is in front of me?")
@@ -1772,6 +1813,125 @@ function extractTargetLanguage(text: string): string | undefined {
     if (re.test(text)) return lang;
   }
   return undefined;
+}
+
+function tryExtractOSNavigationCommand(
+  cleanUtterance: string,
+  decision: DecisionRoutingResult | null
+): OSInterpretationResult | null {
+  const stripped = cleanUtterance.replace(/[.!?]+$/g, '').trim();
+  const lower = stripped.toLowerCase();
+
+  // Never hijack device setting toggles (e.g. "exit airplane mode", "stop battery saver", "turn off flashlight")
+  if (
+    /\b(airplane|flight\s+mode|battery\s+saver|power\s+saving|night\s+shift|dnd|do\s+not\s+disturb|flashlight|torch|wi-?fi|bluetooth|grayscale|high\s+contrast|reduce\s+motion|wake\s+lock|keep\s+screen\s+awake)\b/.test(
+      lower
+    )
+  ) {
+    return null;
+  }
+
+  const wrap = (osNavigation: OSNavigationDirective): OSInterpretationResult => ({
+    intentType: 'os_navigation',
+    spokenReply: '',
+    decisionRoute: decision
+      ? `${FREE_TIER_MODELS.decision}:${decision.route}->os-nav-${osNavigation.action}`
+      : `os-nav-${osNavigation.action}`,
+    decisionConfidence: decision?.confidence,
+    osNavigation,
+  });
+
+  // 1. Show running actions / background tasks / task switcher
+  if (
+    /^(?:please\s+)?(?:(?:show(?:\s+me)?|open|view|list|see|check|what(?:'s|\s+is|\s+are))\s+(?:(?:my|the|all|currently)\s+)?)?(?:running\s+actions?|running\s+tasks?|active\s+tasks?|active\s+actions?|background\s+tasks?|background\s+actions?|open\s+tasks?|open\s+apps?|open\s+actions?|recent\s+tasks?|recents|task\s+switcher|app\s+switcher)\b/.test(
+      lower
+    ) ||
+    /^(?:what(?:'s|\s+is|\s+are)\s+(?:currently\s+)?running(?:\s+right\s+now)?|show\s+what(?:'s|\s+is)\s+running)\b/.test(
+      lower
+    )
+  ) {
+    return wrap({ action: 'show_running_actions' });
+  }
+
+  // 2. Clear / close / terminate all running actions
+  if (
+    /^(?:please\s+)?(?:close|end|stop|terminate|kill|clear|exit|dismiss)\s+(?:all|every|everything)(?:\s+(?:running\s+|active\s+|background\s+)?(?:actions?|tasks?|services?|apps?))?$/.test(
+      lower
+    ) ||
+    /^(?:please\s+)?(?:stop|close|end|clear)\s+everything$/.test(lower)
+  ) {
+    return wrap({ action: 'clear_all_tasks' });
+  }
+
+  // 3. Exit / terminate current view or specific running task ("exit", "close map", "stop navigation", "end service")
+  const exitTargetMatch = lower.match(
+    /^(?:please\s+)?(?:exit|quit|terminate|end|stop|close|cancel|leave|dismiss)(?:\s+(?:the|this|my|current))?\s*(map|maps|navigation|navigating|route|routing|directions|ride|veloride|video|movie|film|stream|playback|camera|settings(?:\s+catalog)?|catalog|categories|results?|youtube|service|task|action|app|view|screen|overlay|window)?$/
+  );
+  if (exitTargetMatch) {
+    const rawTarget = (exitTargetMatch[1] || '').trim();
+    const isGenericCurrent =
+      !rawTarget ||
+      /^(service|task|action|app|view|screen|overlay|window)$/.test(rawTarget);
+    return wrap({
+      action: 'exit_current',
+      ...(isGenericCurrent ? {} : { targetQuery: rawTarget }),
+    });
+  }
+
+  // 4. Minimize / send to background (keeps running)
+  if (
+    /^(?:please\s+)?(?:background|minimize|hide(?:\s+this)?|run\s+in(?:\s+the)?\s+background|put(?:\s+this)?\s+in(?:\s+the)?\s+background|send(?:\s+this)?\s+to(?:\s+the)?\s+background|keep\s+(?:this\s+)?in(?:\s+the)?\s+background)$/.test(
+      lower
+    )
+  ) {
+    return wrap({ action: 'minimize_to_background' });
+  }
+
+  // 5. Return to OS Home Screen (explicitly distinct from "drive home" / "I want to go home")
+  if (
+    /^(?:please\s+)?(?:(?:go\s+to|return\s+to|back\s+to|show|open)\s+(?:the\s+)?home\s+screen|home\s+screen|desktop|launcher)$/.test(
+      lower
+    )
+  ) {
+    return wrap({ action: 'go_home' });
+  }
+
+  // 6. Step back cleanly
+  if (/^(?:please\s+)?(?:go\s+back|back|previous\s+screen)$/.test(lower)) {
+    return wrap({ action: 'go_back' });
+  }
+
+  // 7. Open Categories / Verbs menu
+  if (
+    /^(?:please\s+)?(?:(?:show(?:\s+me)?|open|go\s+to)\s+(?:(?:the|my)\s+)?)?(?:categories|verbs|main\s+menu|actions\s+menu|all\s+categories)$/.test(
+      lower
+    ) ||
+    /^(?:what\s+can\s+i\s+do|show\s+me\s+options)$/.test(lower)
+  ) {
+    return wrap({ action: 'open_categories' });
+  }
+
+  // 8. Open Keyboard directly
+  if (
+    /^(?:please\s+)?(?:(?:open|show|use)\s+(?:the\s+)?keyboard|type\s+(?:a\s+)?(?:command|intent)|switch\s+to\s+keyboard)$/.test(
+      lower
+    )
+  ) {
+    return wrap({ action: 'open_keyboard' });
+  }
+
+  // 9. Switch between active running tasks ("switch to map", "next task", "resume video")
+  const switchMatch = lower.match(
+    /^(?:please\s+)?(?:switch\s+to|go\s+to|resume|return\s+to|back\s+to)\s+(?:the\s+|my\s+)?(map|maps|navigation|ride|veloride|video|movie|stream|message|messages)$/
+  );
+  if (switchMatch) {
+    return wrap({ action: 'switch_task', targetQuery: switchMatch[1] });
+  }
+  if (/^(?:please\s+)?(?:next\s+task|previous\s+task|switch\s+task|switch\s+app|next\s+action)$/.test(lower)) {
+    return wrap({ action: 'switch_task', targetQuery: lower });
+  }
+
+  return null;
 }
 
 function tryExtractCameraCommand(

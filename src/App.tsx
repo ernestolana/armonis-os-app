@@ -51,6 +51,7 @@ import { GoogleMapsView } from './components/GoogleMapsView';
 type ActiveOverlay =
   | 'none'
   | 'categories'
+  | 'running_actions'
   | 'live_chat'
   | 'ambiguity'
   | 'foreground_task'
@@ -327,7 +328,21 @@ export default function App() {
     (utterance: string, opts?: { keepCurrentOverlay?: boolean }) => Promise<void>
   >(async () => {});
   const overlayRef = useRef<ActiveOverlay>(overlay);
+  const previousOverlayRef = useRef<ActiveOverlay>('none');
+  const prevCommittedOverlayRef = useRef<ActiveOverlay>('none');
+  const keyboardOriginOverlayRef = useRef<ActiveOverlay>('none');
+  const foregroundTaskIdRef = useRef<string | null>(foregroundTaskId);
   overlayRef.current = overlay;
+  foregroundTaskIdRef.current = foregroundTaskId;
+
+  useEffect(() => {
+    if (prevCommittedOverlayRef.current !== overlay) {
+      if (prevCommittedOverlayRef.current !== 'live_chat') {
+        previousOverlayRef.current = prevCommittedOverlayRef.current;
+      }
+      prevCommittedOverlayRef.current = overlay;
+    }
+  }, [overlay]);
 
   const handleVoiceFinalUtterance = useCallback((finalUtterance: string) => {
     void executePromptRef.current(finalUtterance, {
@@ -407,15 +422,37 @@ export default function App() {
     (res: OSInterpretationResult, originalUtterance: string, keepCurrentOverlay = false) => {
       if (res.interactionId) setPreviousInteractionId(res.interactionId);
 
+      const resolveValidOverlay = (candidate: ActiveOverlay): ActiveOverlay => {
+        if (candidate === 'none' || candidate === 'live_chat') return 'none';
+        if (
+          candidate === 'foreground_task' &&
+          !backgroundTasks.some((t) => t.id === foregroundTaskIdRef.current)
+        ) {
+          return 'none';
+        }
+        if (candidate === 'grounded_result' && !groundedResult) return 'none';
+        if (candidate === 'camera' && !cameraDirective) return 'none';
+        if (candidate === 'ambiguity' && ambiguityOptions.length === 0) return 'none';
+        if (candidate === 'auth_modal' && !pendingAuthConnector) return 'none';
+        return candidate;
+      };
+
+      const consumeKeyboardReturnOverlay = (): ActiveOverlay => {
+        const origin = keyboardOriginOverlayRef.current;
+        keyboardOriginOverlayRef.current = 'none';
+        return resolveValidOverlay(origin);
+      };
+
       // Direct actions execute silently & transparently with zero spoken or written feedback.
       if (res.intentType === 'ephemeral_setting' && res.settingChange) {
         setBriefStatusReply('');
         const outcome = applySettingMutation(res.settingChange, res.ambientGradient);
         if (outcome.openCatalog) {
+          keyboardOriginOverlayRef.current = 'none';
           setOverlay('settings_catalog');
         } else {
           if (!keepCurrentOverlay) {
-            setOverlay('none');
+            setOverlay(consumeKeyboardReturnOverlay());
           }
           if (outcome.hudKind) {
             triggerEphemeralHUD(outcome.hudKind);
@@ -427,14 +464,201 @@ export default function App() {
       // Direct camera / live translation / visual lens launch -> executes silently
       if (res.intentType === 'camera_action' && res.cameraAction) {
         setBriefStatusReply('');
+        keyboardOriginOverlayRef.current = 'none';
         setCameraDirective(res.cameraAction);
         setOverlay('camera');
+        return;
+      }
+
+      // OS Navigation commands (exit, running actions, background, go back, close all, switch task)
+      if (res.intentType === 'os_navigation' && res.osNavigation) {
+        setBriefStatusReply('');
+        const { action, targetQuery } = res.osNavigation;
+        const currentOverlay = overlayRef.current;
+        const effectiveOverlay =
+          currentOverlay === 'live_chat' && keyboardOriginOverlayRef.current !== 'none'
+            ? keyboardOriginOverlayRef.current
+            : currentOverlay;
+        const activeFgId = foregroundTaskIdRef.current;
+        const cleanTarget = (targetQuery || '').trim().toLowerCase();
+
+        const openTaskInForeground = (task: BackgroundTask) => {
+          keyboardOriginOverlayRef.current = 'none';
+          setForegroundTaskId(task.id);
+          if (task.surfaceType === 'map') {
+            const savedMode = String(task.payload.mapMode || 'place');
+            setMapEmbedMode(
+              savedMode === 'directions' || savedMode === 'search' ? savedMode : 'place'
+            );
+          }
+          setOverlay('foreground_task');
+        };
+
+        const findSpecificTask = (q: string): BackgroundTask | undefined => {
+          if (!q) return undefined;
+          if (/\b(ride|veloride|car|driver)\b/.test(q)) {
+            return backgroundTasks.find((t) => t.surfaceType === 'ride');
+          }
+          if (/\b(map|maps|routeflow|route|nav|navigation|directions)\b/.test(q)) {
+            return backgroundTasks.find((t) => t.surfaceType === 'map');
+          }
+          if (/\b(movie|video|film|stream|cinema|bunny|forest|sintel)\b/.test(q)) {
+            return backgroundTasks.find((t) => t.surfaceType === 'video');
+          }
+          if (/\b(message|chat|sms|pulsechat|text)\b/.test(q)) {
+            return backgroundTasks.find((t) => t.surfaceType === 'message');
+          }
+          const tokens = q.split(/\s+/).filter((tok) => tok.length > 2);
+          return backgroundTasks.find((t) => {
+            const hay = `${t.connectorId} ${t.serviceName} ${t.surfaceType} ${t.title}`.toLowerCase();
+            return hay.includes(q) || tokens.some((tok) => hay.includes(tok));
+          });
+        };
+
+        if (action === 'exit_current') {
+          keyboardOriginOverlayRef.current = 'none';
+          if (cleanTarget) {
+            if (/\b(camera|lens|translator|translate|selfie|scanner)\b/.test(cleanTarget)) {
+              setCameraDirective(null);
+              if (effectiveOverlay === 'camera' || currentOverlay === 'live_chat') {
+                setOverlay('none');
+              }
+              return;
+            }
+            if (/\b(settings|catalog|preferences)\b/.test(cleanTarget)) {
+              if (effectiveOverlay === 'settings_catalog' || currentOverlay === 'live_chat') {
+                setOverlay('none');
+              }
+              return;
+            }
+            if (/\b(categories|menu)\b/.test(cleanTarget)) {
+              if (effectiveOverlay === 'categories' || currentOverlay === 'live_chat') {
+                setOverlay('none');
+              }
+              return;
+            }
+            if (/\b(running|tasks|actions|switcher)\b/.test(cleanTarget)) {
+              if (effectiveOverlay === 'running_actions' || currentOverlay === 'live_chat') {
+                setOverlay('none');
+              }
+              return;
+            }
+            if (/\b(youtube|search|results|summary)\b/.test(cleanTarget)) {
+              if (effectiveOverlay === 'grounded_result' || currentOverlay === 'live_chat') {
+                setOverlay('none');
+              }
+              return;
+            }
+            const specificTask = findSpecificTask(cleanTarget);
+            if (specificTask) {
+              setBackgroundTasks((prev) => prev.filter((t) => t.id !== specificTask.id));
+              if (activeFgId === specificTask.id) {
+                setForegroundTaskId(null);
+                if (effectiveOverlay === 'foreground_task' || currentOverlay === 'live_chat') {
+                  setOverlay('none');
+                }
+              }
+              return;
+            }
+          }
+
+          if (effectiveOverlay === 'foreground_task' && activeFgId) {
+            setBackgroundTasks((prev) => prev.filter((t) => t.id !== activeFgId));
+            setForegroundTaskId(null);
+            setOverlay('none');
+          } else if (effectiveOverlay !== 'none') {
+            if (effectiveOverlay === 'camera') setCameraDirective(null);
+            setOverlay('none');
+          } else if (backgroundTasks.length > 0) {
+            const topId = backgroundTasks[0].id;
+            setBackgroundTasks((prev) => prev.filter((t) => t.id !== topId));
+            if (activeFgId === topId) setForegroundTaskId(null);
+            setOverlay('none');
+          } else {
+            setOverlay('none');
+          }
+          return;
+        }
+
+        if (action === 'minimize_to_background' || action === 'go_home') {
+          keyboardOriginOverlayRef.current = 'none';
+          setOverlay('none');
+          return;
+        }
+
+        if (action === 'go_back') {
+          if (currentOverlay === 'live_chat' && keyboardOriginOverlayRef.current !== 'none') {
+            setOverlay(consumeKeyboardReturnOverlay());
+            return;
+          }
+          const prev = previousOverlayRef.current;
+          const validPrev = prev !== currentOverlay ? resolveValidOverlay(prev) : 'none';
+          setOverlay(validPrev);
+          return;
+        }
+
+        if (action === 'show_running_actions') {
+          keyboardOriginOverlayRef.current = 'none';
+          setOverlay('running_actions');
+          return;
+        }
+
+        if (action === 'clear_all_tasks') {
+          keyboardOriginOverlayRef.current = 'none';
+          setBackgroundTasks([]);
+          setForegroundTaskId(null);
+          setCameraDirective(null);
+          setOverlay('none');
+          return;
+        }
+
+        if (action === 'open_categories') {
+          keyboardOriginOverlayRef.current = 'none';
+          setOverlay('categories');
+          return;
+        }
+
+        if (action === 'open_keyboard') {
+          if (currentOverlay !== 'live_chat') {
+            keyboardOriginOverlayRef.current = currentOverlay;
+          }
+          pauseForManualEdit();
+          setShowOnScreenKeyboard(true);
+          setOverlay('live_chat');
+          window.setTimeout(() => inputRef.current?.focus(), 40);
+          return;
+        }
+
+        if (action === 'switch_task') {
+          if (backgroundTasks.length === 0) {
+            setOverlay('running_actions');
+            return;
+          }
+          if (!cleanTarget || /\b(next|other|another|previous|prev|last)\b/.test(cleanTarget)) {
+            const currentIdx = backgroundTasks.findIndex((t) => t.id === activeFgId);
+            const delta = /\b(previous|prev|last)\b/.test(cleanTarget) ? -1 : 1;
+            const nextIdx =
+              currentIdx === -1
+                ? 0
+                : (currentIdx + delta + backgroundTasks.length) % backgroundTasks.length;
+            openTaskInForeground(backgroundTasks[nextIdx]);
+            return;
+          }
+          const matched = findSpecificTask(cleanTarget) || findMatchingBackgroundTask(cleanTarget);
+          if (matched) {
+            openTaskInForeground(matched);
+          } else {
+            setOverlay('running_actions');
+          }
+          return;
+        }
         return;
       }
 
       // Ambiguous intent or multiple options -> ask for clarification and show alternatives.
       if (res.intentType === 'ambiguous_options' && res.ambiguityOptions?.length) {
         const promptText = res.spokenReply?.trim() || 'How would you like to proceed?';
+        keyboardOriginOverlayRef.current = 'none';
         setBriefStatusReply('');
         setAmbiguityPrompt(promptText);
         setAmbiguityOptions(res.ambiguityOptions);
@@ -445,6 +669,7 @@ export default function App() {
 
       // Direct service execution -> execute silently without spoken or written feedback.
       if (res.intentType === 'direct_service_execution' && res.serviceAction) {
+        keyboardOriginOverlayRef.current = 'none';
         setBriefStatusReply('');
         const targetConn = connectors.find((c) => c.id === res.serviceAction?.connectorId);
         if (targetConn && !targetConn.connected) {
@@ -458,6 +683,7 @@ export default function App() {
       }
 
       if (res.intentType === 'foreground_surface') {
+        keyboardOriginOverlayRef.current = 'none';
         setBriefStatusReply('');
         const match = findMatchingBackgroundTask(res.targetForegroundQuery || originalUtterance);
         if (match) {
@@ -476,6 +702,7 @@ export default function App() {
       }
 
       if (res.intentType === 'category_customization' && res.categoryMutation) {
+        keyboardOriginOverlayRef.current = 'none';
         setBriefStatusReply('');
         const { operation, verb, newVerb } = res.categoryMutation;
         if (operation === 'add' && verb) {
@@ -505,6 +732,7 @@ export default function App() {
       }
 
       if (res.intentType === 'grounded_response' && res.groundedResponse) {
+        keyboardOriginOverlayRef.current = 'none';
         setBriefStatusReply('');
         setGroundedResult(res.groundedResponse);
         setOverlay('grounded_result');
@@ -515,6 +743,7 @@ export default function App() {
       }
 
       if (res.intentType === 'connector_auth' && res.targetAuthConnectorId) {
+        keyboardOriginOverlayRef.current = 'none';
         setBriefStatusReply('');
         const conn = connectors.find((c) => c.id === res.targetAuthConnectorId);
         if (conn) {
@@ -534,10 +763,23 @@ export default function App() {
         setBriefStatusReply('');
       }
       if (!keepCurrentOverlay) {
-        setOverlay('none');
+        setOverlay(consumeKeyboardReturnOverlay());
       }
     },
-    [applySettingMutation, connectors, findMatchingBackgroundTask, speakBrief, spawnOrUpdateTask, triggerEphemeralHUD]
+    [
+      ambiguityOptions.length,
+      applySettingMutation,
+      backgroundTasks,
+      cameraDirective,
+      connectors,
+      findMatchingBackgroundTask,
+      groundedResult,
+      pauseForManualEdit,
+      pendingAuthConnector,
+      speakBrief,
+      spawnOrUpdateTask,
+      triggerEphemeralHUD,
+    ]
   );
 
   const executePrompt = useCallback(
@@ -647,22 +889,16 @@ export default function App() {
 
   executePromptRef.current = executePrompt;
 
-  // Global tap-anywhere listener: tapping any part of any screen activates a discrete 3-second
-  // voice capture window without disrupting the active view (ignores drags/scrolls and form controls).
+  // Global ambient voice gesture listener: tapping, sliding/swiping, or scrolling on any screen
+  // activates (or extends) a discrete 3-second voice capture window without disrupting the active view.
   useEffect(() => {
-    let downPos: { x: number; y: number } | null = null;
+    let downPos: { x: number; y: number; target: EventTarget | null } | null = null;
+    let lastGestureTriggerAt = 0;
 
-    const onPointerDown = (e: PointerEvent) => {
-      downPos = { x: e.clientX, y: e.clientY };
-    };
-
-    const onClick = (e: MouseEvent) => {
-      if (downPos && Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 10) {
-        downPos = null;
-        return;
-      }
-      downPos = null;
-
+    const activateAmbientVoice = (
+      target: HTMLElement | null,
+      mode: 'tap' | 'slide' | 'scroll'
+    ) => {
       if (overlay === 'live_chat' || settings.flashlight || isProcessing || isTranscribingAudio) {
         return;
       }
@@ -670,13 +906,27 @@ export default function App() {
         return;
       }
 
-      const target = e.target as HTMLElement | null;
-      if (
-        target?.closest(
-          'button, a, input, textarea, select, label, [role="button"], [data-no-ambient-voice="true"]'
-        )
-      ) {
-        return;
+      if (mode === 'tap') {
+        if (
+          target?.closest(
+            'button, a, input, textarea, select, label, [role="button"], [data-no-ambient-voice="true"]'
+          )
+        ) {
+          return;
+        }
+      } else {
+        if (
+          target?.closest(
+            'input[type="range"], input, textarea, select, [data-no-ambient-voice="true"]'
+          )
+        ) {
+          return;
+        }
+        const now = Date.now();
+        if (mode === 'scroll' && now - lastGestureTriggerAt < 850) {
+          return;
+        }
+        lastGestureTriggerAt = now;
       }
 
       if (isCapturingCommand && isAmbientCapture) {
@@ -685,15 +935,69 @@ export default function App() {
         }
         return;
       }
+      if (isCapturingCommand) {
+        return;
+      }
 
       startManualCapture({ ambientWindowMs: 3000, silentFallback: true });
     };
 
-    document.addEventListener('pointerdown', onPointerDown, { passive: true });
+    const onPointerDown = (e: PointerEvent) => {
+      downPos = { x: e.clientX, y: e.clientY, target: e.target };
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (!downPos) return;
+      const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+      const startTarget = downPos.target;
+      if (dist > 12) {
+        downPos = null;
+        const el =
+          e.target instanceof HTMLElement
+            ? e.target
+            : startTarget instanceof HTMLElement
+              ? startTarget
+              : null;
+        activateAmbientVoice(el, 'slide');
+      }
+    };
+
+    const onPointerCancel = () => {
+      downPos = null;
+    };
+
+    const onClick = (e: MouseEvent) => {
+      if (downPos && Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 12) {
+        downPos = null;
+        return;
+      }
+      downPos = null;
+      activateAmbientVoice(e.target instanceof HTMLElement ? e.target : null, 'tap');
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaY) < 4 && Math.abs(e.deltaX) < 4) return;
+      activateAmbientVoice(e.target instanceof HTMLElement ? e.target : null, 'scroll');
+    };
+
+    const onScroll = (e: Event) => {
+      const targetEl = e.target instanceof HTMLElement ? e.target : null;
+      activateAmbientVoice(targetEl, 'scroll');
+    };
+
+    document.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true });
+    document.addEventListener('pointerup', onPointerUp, { capture: true, passive: true });
+    document.addEventListener('pointercancel', onPointerCancel, { capture: true, passive: true });
     document.addEventListener('click', onClick);
+    window.addEventListener('wheel', onWheel, { capture: true, passive: true });
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown, { capture: true });
+      document.removeEventListener('pointerup', onPointerUp, { capture: true });
+      document.removeEventListener('pointercancel', onPointerCancel, { capture: true });
       document.removeEventListener('click', onClick);
+      window.removeEventListener('wheel', onWheel, { capture: true });
+      document.removeEventListener('scroll', onScroll, { capture: true });
     };
   }, [
     extendAmbientWindow,
@@ -707,14 +1011,38 @@ export default function App() {
     startManualCapture,
   ]);
 
-  // Tap on Live Transcript -> Flags error, stops mic immediately, opens borderless On-Screen Keyboard
+  // Tap on Live Transcript (from main screen OR the floating bar inside any running app)
+  // -> stops mic/pending timer immediately and opens the borderless On-Screen Keyboard
   const handleTapTranscriptToEdit = () => {
-    if (isProcessing || isTranscribingAudio) return;
+    if (isProcessing || isTranscribingAudio) {
+      abortInFlightRequest();
+    }
+    if (overlayRef.current !== 'live_chat') {
+      keyboardOriginOverlayRef.current = overlayRef.current;
+    }
     pauseForManualEdit();
-    setTextDraft(liveTranscript || textDraft);
+    setTextDraft(liveTranscript || resolvingUtterance || textDraft);
     setShowOnScreenKeyboard(true);
     setOverlay('live_chat');
     window.setTimeout(() => inputRef.current?.focus(), 40);
+  };
+
+  const closeLiveChatOverlay = () => {
+    abortInFlightRequest();
+    cancelCapture();
+    setShowOnScreenKeyboard(false);
+    const origin = keyboardOriginOverlayRef.current;
+    keyboardOriginOverlayRef.current = 'none';
+    const canRestoreOrigin =
+      origin !== 'none' &&
+      origin !== 'live_chat' &&
+      (origin !== 'foreground_task' ||
+        backgroundTasks.some((t) => t.id === foregroundTaskIdRef.current)) &&
+      (origin !== 'grounded_result' || Boolean(groundedResult)) &&
+      (origin !== 'camera' || Boolean(cameraDirective)) &&
+      (origin !== 'ambiguity' || ambiguityOptions.length > 0) &&
+      (origin !== 'auth_modal' || Boolean(pendingAuthConnector));
+    setOverlay(canRestoreOrigin ? origin : 'none');
   };
 
   const activeForegroundTask = useMemo(
@@ -815,7 +1143,18 @@ export default function App() {
           (isAmbientCapture || isCapturingCommand || isTranscribingAudio || isProcessing) && (
             <div
               data-no-ambient-voice="true"
-              className="fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-1.5rem)] max-w-[390px] rounded-2xl bg-[#0b0e18]/82 backdrop-blur-2xl ring-1 ring-white/15 shadow-[0_10px_30px_rgba(0,0,0,0.48)] overflow-hidden animate-fade-up"
+              role="button"
+              tabIndex={0}
+              aria-label="Live voice transcript. Touch to open keyboard input."
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={handleTapTranscriptToEdit}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleTapTranscriptToEdit();
+                }
+              }}
+              className="fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-1.5rem)] max-w-[390px] rounded-2xl bg-[#0b0e18]/82 hover:bg-[#111626]/90 active:scale-[0.99] backdrop-blur-2xl ring-1 ring-white/15 shadow-[0_10px_30px_rgba(0,0,0,0.48)] overflow-hidden cursor-text transition animate-fade-up"
             >
               <div className="flex items-center gap-2.5 px-3.5 py-2.5">
                 {isProcessing || isTranscribingAudio ? (
@@ -837,27 +1176,25 @@ export default function App() {
                   </span>
                 )}
 
-                <button
-                  type="button"
-                  onClick={handleTapTranscriptToEdit}
-                  disabled={isProcessing || isTranscribingAudio}
-                  aria-label="Live voice transcript. Tap to edit with keyboard."
-                  className="flex-1 min-w-0 text-left outline-none"
-                >
-                  <span className="block text-xs sm:text-sm font-light text-white/92 truncate">
-                    {isProcessing
-                      ? resolvingUtterance || 'Resolving...'
-                      : isTranscribingAudio
-                        ? 'Transcribing...'
-                        : liveTranscript ||
-                          (isUsingRecorderFallback ? 'Listening (tap Done)...' : 'Listening...')}
-                  </span>
-                </button>
+                <span className="flex-1 min-w-0 text-left text-xs sm:text-sm font-light text-white/92 truncate">
+                  {isProcessing
+                    ? resolvingUtterance || 'Resolving...'
+                    : isTranscribingAudio
+                      ? 'Transcribing...'
+                      : liveTranscript ||
+                        (isUsingRecorderFallback
+                          ? 'Listening · tap to type'
+                          : 'Listening · tap to type')}
+                </span>
 
                 {!isProcessing && !isTranscribingAudio && isUsingRecorderFallback && (
                   <button
                     type="button"
-                    onClick={finishRecorderCaptureNow}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      finishRecorderCaptureNow();
+                    }}
                     className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-[10px] font-light uppercase tracking-wider text-white shrink-0 transition"
                   >
                     Done
@@ -867,9 +1204,11 @@ export default function App() {
                 {!isProcessing && !isTranscribingAudio && !isUsingRecorderFallback && liveTranscript.trim() && (
                   <button
                     type="button"
-                    onClick={() =>
-                      void executePrompt(liveTranscript, { keepCurrentOverlay: true })
-                    }
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void executePrompt(liveTranscript, { keepCurrentOverlay: true });
+                    }}
                     aria-label="Send voice command"
                     className="w-6 h-6 rounded-full bg-white text-[#0b0e18] hover:bg-white/90 flex items-center justify-center shrink-0 transition active:scale-95"
                   >
@@ -879,7 +1218,9 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => {
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
                     abortInFlightRequest();
                     cancelCapture();
                   }}
@@ -1160,12 +1501,7 @@ export default function App() {
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  abortInFlightRequest();
-                  cancelCapture();
-                  setShowOnScreenKeyboard(false);
-                  setOverlay('none');
-                }}
+                onClick={closeLiveChatOverlay}
                 className="p-2 text-white/45 hover:text-white/90 transition"
                 aria-label="Close listening view"
               >
@@ -1185,11 +1521,7 @@ export default function App() {
                   </p>
                   <button
                     type="button"
-                    onClick={() => {
-                      abortInFlightRequest();
-                      cancelCapture();
-                      setOverlay('none');
-                    }}
+                    onClick={closeLiveChatOverlay}
                     className="px-4 py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/80 transition"
                   >
                     Cancel
@@ -1501,7 +1833,14 @@ export default function App() {
                 }}
                 className="py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
               >
-                Type intent
+                Type
+              </button>
+              <button
+                type="button"
+                onClick={() => setOverlay('running_actions')}
+                className="py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
+              >
+                Running{backgroundTasks.length > 0 ? ` (${backgroundTasks.length})` : ''}
               </button>
               <button
                 type="button"
@@ -1524,6 +1863,177 @@ export default function App() {
                 className="py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
               >
                 Settings
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* OVERLAY 2A-BIS: RUNNING ACTIONS / OS TASK SWITCHER */}
+        {overlay === 'running_actions' && (
+          <div
+            style={{ background: backgroundColor }}
+            className="absolute inset-0 z-30 flex flex-col justify-between min-h-0 px-5 sm:px-7 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-hidden animate-fade-up"
+          >
+            <div className="flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-baseline gap-2.5">
+                <span className="text-xs font-light tracking-widest uppercase text-white/55">
+                  Running Actions
+                </span>
+                <span className="text-xs font-light text-white/30">
+                  {backgroundTasks.length === 0
+                    ? 'None active'
+                    : `${backgroundTasks.length} active`}
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                {backgroundTasks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(12);
+                      setBackgroundTasks([]);
+                      setForegroundTaskId(null);
+                      setOverlay('none');
+                    }}
+                    className="text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
+                  >
+                    End all
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setOverlay('none')}
+                  className="p-2 text-white/45 hover:text-white/90 transition"
+                  aria-label="Close running actions"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar py-6">
+              {backgroundTasks.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center space-y-5 px-4">
+                  <div className="space-y-1.5">
+                    <p className="text-lg font-light text-white/75">No running actions</p>
+                    <p className="text-xs font-light text-white/38 max-w-xs leading-relaxed">
+                      Active routes, rides, media streams, and messages appear here so you can switch or exit anytime.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-4 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => void executePrompt('Drive home')}
+                      className="text-xs font-light tracking-wide text-white/50 hover:text-white/90 transition"
+                    >
+                      Drive home
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCameraDirective({
+                          mode: 'photo',
+                          facingMode: 'environment',
+                          autoCapture: false,
+                        });
+                        setOverlay('camera');
+                      }}
+                      className="text-xs font-light tracking-wide text-white/50 hover:text-white/90 transition"
+                    >
+                      Open camera
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOverlay('categories')}
+                      className="text-xs font-light tracking-wide text-white/50 hover:text-white/90 transition"
+                    >
+                      Categories
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {backgroundTasks.map((task) => {
+                    const isLastForeground = task.id === foregroundTaskId;
+                    return (
+                      <div
+                        key={task.id}
+                        className="flex items-center justify-between gap-3 rounded-2xl bg-white/[0.04] hover:bg-white/[0.07] px-4 py-3.5 transition"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic(8);
+                            setForegroundTaskId(task.id);
+                            if (task.surfaceType === 'map') {
+                              const savedMode = String(task.payload.mapMode || 'place');
+                              setMapEmbedMode(
+                                savedMode === 'directions' || savedMode === 'search'
+                                  ? savedMode
+                                  : 'place'
+                              );
+                            }
+                            setOverlay('foreground_task');
+                          }}
+                          className="flex items-center gap-3.5 min-w-0 flex-1 text-left"
+                        >
+                          <span className="shrink-0 w-9 h-9 rounded-full bg-white/[0.06] flex items-center justify-center text-white/65">
+                            {task.surfaceType === 'map' && <Navigation className="w-4 h-4" />}
+                            {task.surfaceType === 'ride' && <Car className="w-4 h-4" />}
+                            {task.surfaceType === 'message' && <MessageSquare className="w-4 h-4" />}
+                            {task.surfaceType === 'video' && <Play className="w-4 h-4" />}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] uppercase tracking-widest text-white/40 truncate">
+                                {task.serviceName}
+                              </span>
+                              {isLastForeground && (
+                                <span className="text-[10px] tracking-wide text-white/45">
+                                  · Recent
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-sm font-light text-white/92 truncate mt-0.5">
+                              {task.title}
+                            </div>
+                            <div className="text-xs font-light text-white/45 truncate mt-0.5">
+                              {task.statusText}
+                            </div>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic(10);
+                            setBackgroundTasks((prev) => prev.filter((t) => t.id !== task.id));
+                            if (foregroundTaskId === task.id) {
+                              setForegroundTaskId(null);
+                            }
+                          }}
+                          className="shrink-0 px-2.5 py-1.5 rounded-full text-xs font-light text-white/45 hover:text-white/90 hover:bg-white/[0.08] transition"
+                          aria-label={`Exit ${task.title}`}
+                        >
+                          Exit
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 shrink-0 flex items-center justify-between gap-3 border-t border-white/[0.06]">
+              <span className="text-[11px] font-light text-white/35 truncate">
+                Say: “Exit” · “Background” · “Switch to map” · “Close all”
+              </span>
+              <button
+                type="button"
+                onClick={() => setOverlay('none')}
+                className="shrink-0 py-1.5 text-xs font-light tracking-widest uppercase text-white/45 hover:text-white/85 transition"
+              >
+                Home
               </button>
             </div>
           </div>

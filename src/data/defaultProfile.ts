@@ -29,6 +29,7 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
     id: 'do',
     verb: 'Do',
     samplePrompts: [
+      'Show me running actions',
       'Show settings catalog',
       'Check battery',
       'Show battery on home screen',
