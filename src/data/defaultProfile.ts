@@ -50,13 +50,13 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
     id: 'do',
     verb: 'Do',
     samplePrompts: [
+      'Open workspace',
+      'Move my 3pm review to tomorrow at 4pm, draft an email to Sofia with the update, and add prepare deck to my tasks',
+      'Split a $148.60 dinner with 15% tip 4 ways',
       'Show me running actions',
       'Show settings catalog',
       'Check battery',
-      'Show battery on home screen',
-      'Volume to 50%',
       'Turn on Night Shift',
-      'Background color to deep ocean blue',
     ],
   },
   {
@@ -83,6 +83,7 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
     id: 'learn',
     verb: 'Learn',
     samplePrompts: [
+      'Run a background research daemon on solid-state EV batteries vs LFP in 2027',
       'Live translate to Spanish',
       'Scan document with camera',
       'Latest news on solid-state batteries',

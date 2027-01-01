@@ -2,6 +2,13 @@ import { GoogleGenAI } from '@google/genai';
 import type {
   CameraFacingMode,
   CameraLaunchMode,
+  ComputeLineItem,
+  ComputePlotPoint,
+  ComputeUtilityResponse,
+  ContactAffinity,
+  DaemonPollResponse,
+  DaemonStartResponse,
+  DaemonStatus,
   GroundedPlaceResult,
   GroundedSourceLink,
   MacroStep,
@@ -16,8 +23,10 @@ import type {
   ProactiveRoutineRequest,
   ProactiveRoutineResponse,
   SemanticSettingMatch,
+  ServiceExecutionDirective,
   VisionAnalysisRequest,
   VisionAnalysisResponse,
+  VisionFrameInput,
   YouTubeVideoOption,
 } from '../shared/types.js';
 import { ALL_SETTING_KEYS, OS_SETTINGS_CATALOG } from '../shared/settingsCatalog.js';
@@ -80,7 +89,7 @@ function requireApiKey(): string {
  * Shared v1 client for Gemini Interactions API text/structured reasoning models
  * (gemini-3.5-flash-lite and gemini-helium).
  */
-function getV1Client(): GoogleGenAI {
+export function getV1Client(): GoogleGenAI {
   if (!cachedV1Client) {
     cachedV1Client = new GoogleGenAI({
       apiKey: requireApiKey(),
@@ -137,6 +146,11 @@ function getAudioClient(): GoogleGenAI {
 
 interface InteractionStepLike {
   type?: string;
+  arguments?: {
+    code?: string;
+    language?: string;
+  };
+  code?: string;
   content?: Array<{
     type?: string;
     text?: string;
@@ -148,17 +162,23 @@ interface InteractionStepLike {
       review_snippets?: unknown[];
     }>;
   }>;
-  result?: Array<{
-    places?: Array<{
-      name?: string;
-      url?: string;
-      review_snippets?: unknown[];
-    }>;
-  }>;
+  result?:
+    | string
+    | Array<{
+        type?: string;
+        text?: string;
+        places?: Array<{
+          name?: string;
+          url?: string;
+          review_snippets?: unknown[];
+        }>;
+      }>;
 }
 
 interface InteractionResponseLike {
   id?: string;
+  status?: string;
+  errors?: Array<{ message?: string; code?: string } | string>;
   output_text?: string;
   output_audio?: { data?: string; mime_type?: string };
   steps?: InteractionStepLike[];
@@ -184,18 +204,23 @@ interface DecisionResponseLike {
   };
 }
 
+export type DecisionRoute =
+  | 'ephemeral_setting'
+  | 'foreground_summon'
+  | 'category_customization'
+  | 'maps_discovery'
+  | 'youtube_media'
+  | 'camera_vision'
+  | 'os_navigation'
+  | 'web_grounding'
+  | 'memory_vault'
+  | 'compute_utility'
+  | 'workspace_fabric'
+  | 'background_daemon'
+  | 'service_action';
+
 interface DecisionRoutingResult {
-  route:
-    | 'ephemeral_setting'
-    | 'foreground_summon'
-    | 'category_customization'
-    | 'maps_discovery'
-    | 'youtube_media'
-    | 'camera_vision'
-    | 'os_navigation'
-    | 'web_grounding'
-    | 'memory_vault'
-    | 'service_action';
+  route: DecisionRoute;
   confidence: number;
   needsHelium: boolean;
 }
@@ -209,7 +234,7 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
   ]);
 }
 
-async function createInteractionWithTimeout(
+export async function createInteractionWithTimeout(
   ai: GoogleGenAI,
   params: Record<string, unknown>,
   timeoutMs = 10000
@@ -367,8 +392,14 @@ async function classifyWithDecision2(
                 'Asking factual knowledge questions, current news, live weather, science explanations, or summarizing a public web URL.',
               memory_vault:
                 'Saving a personal fact/code/note into the Personal Memory Vault ("Remember that...", "Save to memory..."), opening the Memory Vault ("Show my memory vault"), or recalling/using a saved personal memory ("What gate is my flight?", "What is the Wi-Fi password?", "Text Carlos the Wi-Fi code from my memory").',
+              compute_utility:
+                'Multi-step arithmetic, currency/FX or unit conversions, restaurant bill or tip splitting, loan/mortgage/interest/compound calculations, timezone overlap math, data plotting or chart visualizations, and quantitative comparisons.',
+              workspace_fabric:
+                'Managing or checking Google Workspace items: calendar, schedule, meetings, rescheduling events, inbox, email, drafting emails, tasks, to-do list, daily agenda, or Drive document briefings.',
+              background_daemon:
+                'Explicitly launching an asynchronous background cloud research daemon or long-running background web monitor/comparison (e.g. "Run a background research daemon on...", "Research in the background...", "Monitor and compare in background...").',
               service_action:
-                'Invoking a personal service or compound multi-action macro chain: sending a message to a contact, navigating home ("I want to go home", "drive home"), hailing a ride, watching demo films (Blue Forest Tales, Cosmos Odyssey), taking notes, compound multi-step routines ("Heading home: dim screen, Night Shift on, and text Sofia"), or contextual follow-up refinement.',
+                'Invoking a personal service or compound multi-action macro chain: sending a chat message to a contact, navigating home ("I want to go home", "drive home"), hailing a ride, watching demo films (Blue Forest Tales, Cosmos Odyssey), taking notes, compound multi-step routines ("Heading home: dim screen, Night Shift on, and text Sofia"), or contextual follow-up refinement.',
             },
           },
           needs_helium: {
@@ -395,7 +426,7 @@ async function classifyWithDecision2(
     return null;
   }
 
-  const validRoute =
+  const validRoute: DecisionRoute =
     routeAnswer.choice === 'ephemeral_setting' ||
     routeAnswer.choice === 'foreground_summon' ||
     routeAnswer.choice === 'category_customization' ||
@@ -405,6 +436,9 @@ async function classifyWithDecision2(
     routeAnswer.choice === 'os_navigation' ||
     routeAnswer.choice === 'web_grounding' ||
     routeAnswer.choice === 'memory_vault' ||
+    routeAnswer.choice === 'compute_utility' ||
+    routeAnswer.choice === 'workspace_fabric' ||
+    routeAnswer.choice === 'background_daemon' ||
     routeAnswer.choice === 'service_action'
       ? routeAnswer.choice
       : 'service_action';
@@ -1088,8 +1122,8 @@ function normalizeReviewSnippets(raw?: unknown[]): string[] | undefined {
 function extractMapsPlaces(steps?: InteractionStepLike[]): GroundedPlaceResult[] {
   const placesByUrl = new Map<string, GroundedPlaceResult>();
   for (const step of steps ?? []) {
-    if (step.type === 'google_maps_result') {
-      for (const res of step.result ?? []) {
+    if (step.type === 'google_maps_result' && Array.isArray(step.result)) {
+      for (const res of step.result) {
         for (const place of res.places ?? []) {
           const safeUrl = sanitizeExternalUrl(place.url);
           if (safeUrl) {
@@ -1661,10 +1695,16 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
     console.warn('[geminiService] Decisions API unavailable for pre-routing; proceeding to Interactions API:', decisionErr);
   }
 
-  // Instant fast-path for OS navigation commands ("exit", "show me running actions", "background", "close all", "categories", "show kernel telemetry", "show my memory vault")
+  // Instant fast-path for OS navigation commands ("exit", "show me running actions", "background", "close all", "categories", "show kernel telemetry", "show my memory vault", "open workspace", "cancel background daemon")
   const directOSNav = tryExtractOSNavigationCommand(cleanUtterance, decision);
   if (directOSNav) {
     return directOSNav;
+  }
+
+  // Instant fast-path for Asynchronous Cloud Kernel Research Daemons
+  const directDaemon = tryExtractBackgroundDaemonCommand(cleanUtterance, decision);
+  if (directDaemon) {
+    return directDaemon;
   }
 
   // Instant fast-path for Gemini Live Voice & Bilingual Interpreter
@@ -1808,6 +1848,56 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
           },
         };
       }
+    }
+
+    // Dual-Mode Google Workspace Fabric route (Calendar, Gmail, Tasks, Drive)
+    if (decision.route === 'workspace_fabric' && decision.confidence >= 0.65) {
+      return {
+        intentType: 'workspace_action',
+        spokenReply: '',
+        decisionRoute: `${FREE_TIER_MODELS.decision}:workspace_fabric`,
+        decisionConfidence: decision.confidence,
+        workspaceAction: {
+          utterance: cleanUtterance,
+          openOverlay: true,
+        },
+      };
+    }
+
+    // Asynchronous Cloud Kernel Daemon route
+    if (decision.route === 'background_daemon' && decision.confidence >= 0.7) {
+      const topic = cleanUtterance
+        .replace(
+          /^(?:please\s+)?(?:run|start|launch|spawn)\s+(?:a\s+)?(?:background\s+)?(?:research\s+)?daemon\s+(?:on|about|for)?\s*/i,
+          ''
+        )
+        .replace(/\bin\s+(?:the\s+)?background\b/gi, '')
+        .trim();
+      return {
+        intentType: 'daemon_start',
+        spokenReply: '',
+        decisionRoute: `${FREE_TIER_MODELS.decision}:background_daemon`,
+        decisionConfidence: decision.confidence,
+        daemonDirective: {
+          prompt: cleanUtterance,
+          title: (topic || cleanUtterance).slice(0, 68),
+        },
+      };
+    }
+
+    // Invisible OS Quantitative Utility route (Python code_execution + google_search)
+    if (decision.route === 'compute_utility' && decision.confidence >= 0.72) {
+      const computeResult = await runQuantitativeUtility({
+        prompt: cleanUtterance,
+        contacts: req.osContext.contacts,
+      });
+      return {
+        intentType: 'compute_utility',
+        spokenReply: computeResult.answer.split(/(?<=[.!?])\s+/).slice(0, 2).join(' '),
+        decisionRoute: `${FREE_TIER_MODELS.decision}:compute_utility->${computeResult.model}`,
+        decisionConfidence: decision.confidence,
+        computeResult,
+      };
     }
 
     // Google Search Grounding route for live web facts, weather, news, and Learn queries
@@ -2087,6 +2177,23 @@ function tryExtractOSNavigationCommand(
     )
   ) {
     return wrap({ action: 'open_telemetry' });
+  }
+
+  // 10B. Open Dual-Mode Google Workspace Fabric Overlay
+  if (
+    /^(?:please\s+)?(?:(?:show(?:\s+me)?|open|view)\s+(?:(?:the|my)\s+)?)?(?:google\s+)?(?:workspace|workspace\s+fabric|agenda|calendar|inbox|mail|my\s+tasks|to-?do\s+list|briefs|drive\s+briefs)$/.test(
+      lower
+    )
+  ) {
+    return wrap({ action: 'open_workspace' });
+  }
+
+  // 10C. Cancel Active Cloud Kernel Daemon ("cancel background daemon", "stop research daemon")
+  if (
+    /\b(cancel|stop|abort|kill|terminate|end)\b/.test(lower) &&
+    /\b(daemon|background\s+research|cloud\s+daemon|research\s+job)\b/.test(lower)
+  ) {
+    return wrap({ action: 'cancel_daemon' });
   }
 
   // 11. Switch between active running tasks ("switch to map", "next task", "resume video")
@@ -2847,4 +2954,603 @@ export async function evaluateProactiveRoutine(
       : {}),
     model: FREE_TIER_MODELS.decision,
   };
+}
+
+function extractCodeExecutionArtifacts(steps?: InteractionStepLike[]): {
+  executedPython?: string;
+  executionOutput?: string;
+  combinedModelText: string;
+} {
+  const codeChunks: string[] = [];
+  const stdoutChunks: string[] = [];
+  const modelTextChunks: string[] = [];
+
+  for (const step of steps ?? []) {
+    if (step.type === 'code_execution_call') {
+      const code = step.arguments?.code ?? step.code;
+      if (typeof code === 'string' && code.trim()) {
+        codeChunks.push(code.trim());
+      }
+    } else if (step.type === 'code_execution_result') {
+      if (typeof step.result === 'string' && step.result.trim()) {
+        stdoutChunks.push(step.result.trim());
+      } else if (Array.isArray(step.result)) {
+        for (const item of step.result) {
+          if (item && typeof item.text === 'string' && item.text.trim()) {
+            stdoutChunks.push(item.text.trim());
+          }
+        }
+      }
+    } else if (step.type === 'model_output') {
+      for (const block of step.content ?? []) {
+        if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+          modelTextChunks.push(block.text.trim());
+        }
+      }
+    }
+  }
+
+  return {
+    executedPython: codeChunks.length ? codeChunks.join('\n\n') : undefined,
+    executionOutput: stdoutChunks.length ? stdoutChunks.join('\n').slice(0, 3000) : undefined,
+    combinedModelText: modelTextChunks.join('\n\n').trim(),
+  };
+}
+
+function extractTrailingJsonObject(text: string): Record<string, unknown> | null {
+  const fencedMatches = Array.from(text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi));
+  for (let i = fencedMatches.length - 1; i >= 0; i--) {
+    const candidate = fencedMatches[i]?.[1]?.trim();
+    if (!candidate) continue;
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Try earlier block
+    }
+  }
+
+  const lastClose = text.lastIndexOf('}');
+  if (lastClose === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let idx = lastClose; idx >= 0; idx--) {
+    const ch = text[idx];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '}') {
+      depth += 1;
+    } else if (ch === '{') {
+      depth -= 1;
+      if (depth === 0) {
+        const snippet = text.slice(idx, lastClose + 1);
+        try {
+          const parsed = JSON.parse(snippet) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed as Record<string, unknown>;
+          }
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function sanitizeComputeServiceAction(
+  raw: unknown,
+  contacts?: ContactAffinity[]
+): ServiceExecutionDirective | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const recipientName =
+    typeof obj.recipientName === 'string' && obj.recipientName.trim()
+      ? obj.recipientName.trim().slice(0, 60)
+      : undefined;
+  const messageBody =
+    typeof obj.messageBody === 'string' && obj.messageBody.trim()
+      ? obj.messageBody.trim().slice(0, 260)
+      : undefined;
+  const title =
+    typeof obj.title === 'string' && obj.title.trim()
+      ? obj.title.trim().slice(0, 80)
+      : recipientName
+        ? `Message ${recipientName}`
+        : undefined;
+
+  if (!title) return undefined;
+
+  const matchedContact = recipientName
+    ? contacts?.find(
+        (c) =>
+          c.name.toLowerCase().includes(recipientName.toLowerCase()) ||
+          c.relation.toLowerCase().includes(recipientName.toLowerCase())
+      )
+    : undefined;
+
+  const connectorId =
+    typeof obj.connectorId === 'string' && obj.connectorId.trim()
+      ? obj.connectorId.trim().slice(0, 40)
+      : matchedContact?.preferredConnectorId || 'whatsapp';
+
+  const surfaceTypeRaw = typeof obj.surfaceType === 'string' ? obj.surfaceType : 'message';
+  const surfaceType: ServiceExecutionDirective['surfaceType'] =
+    surfaceTypeRaw === 'map' ||
+    surfaceTypeRaw === 'ride' ||
+    surfaceTypeRaw === 'video' ||
+    surfaceTypeRaw === 'generic'
+      ? surfaceTypeRaw
+      : 'message';
+
+  const categoryVerb =
+    typeof obj.categoryVerb === 'string' && obj.categoryVerb.trim()
+      ? obj.categoryVerb.trim().slice(0, 24)
+      : 'Connect';
+
+  const notificationText =
+    typeof obj.notificationText === 'string' && obj.notificationText.trim()
+      ? obj.notificationText.trim().slice(0, 140)
+      : recipientName
+        ? `Sent to ${matchedContact?.name || recipientName}`
+        : title;
+
+  return {
+    connectorId,
+    categoryVerb,
+    surfaceType,
+    openInForeground: Boolean(obj.openInForeground),
+    title,
+    notificationText,
+    ...(matchedContact?.name || recipientName
+      ? { recipientName: matchedContact?.name || recipientName }
+      : {}),
+    ...(messageBody ? { messageBody } : {}),
+  };
+}
+
+function buildComputeResponseFromOutput(
+  rawText: string,
+  fallbackPrompt: string,
+  modelLabel: string,
+  artifacts: { executedPython?: string; executionOutput?: string },
+  sources: GroundedSourceLink[],
+  contacts?: ContactAffinity[]
+): ComputeUtilityResponse {
+  const parsed = extractTrailingJsonObject(rawText);
+
+  const fallbackTitle =
+    fallbackPrompt.length > 64 ? `${fallbackPrompt.slice(0, 61).trim()}...` : fallbackPrompt;
+
+  const strippedProse = rawText
+    .replace(/```(?:json)?[\s\S]*?```/gi, '')
+    .trim();
+
+  const title =
+    parsed && typeof parsed.title === 'string' && parsed.title.trim()
+      ? parsed.title.trim().slice(0, 100)
+      : fallbackTitle || 'Quantitative Result';
+
+  const answer =
+    parsed && typeof parsed.answer === 'string' && parsed.answer.trim()
+      ? parsed.answer.trim().slice(0, 900)
+      : strippedProse.slice(0, 900) ||
+        artifacts.executionOutput?.split('\n').slice(0, 3).join(' ') ||
+        'Calculation completed.';
+
+  let lineItems: ComputeLineItem[] | undefined;
+  if (parsed && Array.isArray(parsed.lineItems)) {
+    const cleaned = parsed.lineItems
+      .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+      .map((it) => ({
+        label: typeof it.label === 'string' ? it.label.trim().slice(0, 80) : '',
+        amount:
+          typeof it.amount === 'string'
+            ? it.amount.trim().slice(0, 40)
+            : typeof it.amount === 'number' && Number.isFinite(it.amount)
+              ? String(it.amount)
+              : '',
+        ...(typeof it.assignee === 'string' && it.assignee.trim()
+          ? { assignee: it.assignee.trim().slice(0, 40) }
+          : {}),
+      }))
+      .filter((it) => it.label && it.amount)
+      .slice(0, 16);
+    if (cleaned.length > 0) {
+      lineItems = cleaned;
+    }
+  }
+
+  let plotSeries: ComputePlotPoint[] | undefined;
+  if (parsed && Array.isArray(parsed.plotSeries)) {
+    const cleanedPlot = parsed.plotSeries
+      .filter((pt): pt is Record<string, unknown> => Boolean(pt && typeof pt === 'object'))
+      .map((pt) => ({
+        label: typeof pt.label === 'string' ? pt.label.trim().slice(0, 36) : '',
+        value: typeof pt.value === 'number' ? pt.value : Number(pt.value),
+      }))
+      .filter((pt) => pt.label && Number.isFinite(pt.value))
+      .slice(0, 8);
+    if (cleanedPlot.length >= 2) {
+      plotSeries = cleanedPlot;
+    }
+  }
+
+  const plotTitle =
+    plotSeries && parsed && typeof parsed.plotTitle === 'string' && parsed.plotTitle.trim()
+      ? parsed.plotTitle.trim().slice(0, 80)
+      : undefined;
+  const plotUnit =
+    plotSeries && parsed && typeof parsed.plotUnit === 'string' && parsed.plotUnit.trim()
+      ? parsed.plotUnit.trim().slice(0, 24)
+      : undefined;
+
+  const suggestedServiceAction = sanitizeComputeServiceAction(
+    parsed?.suggestedServiceAction,
+    contacts
+  );
+
+  return {
+    title,
+    answer,
+    ...(artifacts.executedPython ? { executedPython: artifacts.executedPython } : {}),
+    ...(artifacts.executionOutput ? { executionOutput: artifacts.executionOutput } : {}),
+    ...(lineItems ? { lineItems } : {}),
+    ...(plotTitle ? { plotTitle } : {}),
+    ...(plotUnit ? { plotUnit } : {}),
+    ...(plotSeries ? { plotSeries } : {}),
+    ...(suggestedServiceAction ? { suggestedServiceAction } : {}),
+    ...(sources.length ? { sources } : {}),
+    model: modelLabel,
+  };
+}
+
+/**
+ * Invisible OS Quantitative Utility powered by Gemini Interactions API
+ * built-in Python `code_execution` + `google_search` (100% Free Tier).
+ * Supports text-only math/FX/splits/plotting and multimodal receipt/document frames.
+ */
+export async function runQuantitativeUtility(params: {
+  prompt: string;
+  frames?: VisionFrameInput[];
+  contacts?: ContactAffinity[];
+}): Promise<ComputeUtilityResponse> {
+  const cleanPrompt = params.prompt.trim().slice(0, 800);
+  const frames = (params.frames ?? []).slice(0, 3);
+  const contactsHint = params.contacts?.length
+    ? `\nKnown user contacts (only propose suggestedServiceAction if messaging/sharing a split or result to a contact naturally applies): ${params.contacts
+        .slice(0, 8)
+        .map((c) => `${c.name} (${c.relation}, via ${c.preferredConnectorId})`)
+        .join('; ')}.`
+    : '';
+
+  const systemInstruction = `You are the Armonía OS Invisible Quantitative Utility.
+ALWAYS execute Python via the code_execution tool to compute and verify exact numbers, tax/tip/split totals, unit or currency conversions, loan/compound schedules, timezone overlaps, or chart series. Use google_search if live exchange rates or real-world figures are needed.
+When images (such as receipts, invoices, menus, or financial tables) are attached, carefully read every line item and number from the image, then verify sums, tax, tip, and splits in Python.
+Print concise verified numbers in Python stdout.
+
+At the very end of your response, output ONE fenced \`\`\`json ... \`\`\` block matching this schema:
+{
+  "title": "Short 2-6 word heading",
+  "answer": "Crisp 1-2 sentence verified quantitative summary with exact formatted numbers.",
+  "lineItems": [{ "label": "Item or row label", "amount": "$12.50", "assignee": "Optional person" }],
+  "plotTitle": "Optional chart title when comparing/plotting/projecting series",
+  "plotUnit": "Optional unit symbol such as $, %, hrs, km",
+  "plotSeries": [{ "label": "Short label", "value": 42.5 }],
+  "suggestedServiceAction": {
+    "connectorId": "whatsapp",
+    "categoryVerb": "Connect",
+    "surfaceType": "message",
+    "openInForeground": false,
+    "title": "Short 1-tap button label (e.g. Message Sofia $42.72 share)",
+    "notificationText": "Sent split total to Sofia",
+    "recipientName": "Sofia",
+    "messageBody": "Hey! Your share of dinner is $42.72."
+  }
+}
+Rules:
+- Omit lineItems if there is no itemized breakdown.
+- Include plotSeries (2 to 8 numeric points) whenever the user asks to plot, chart, graph, compare, project, or visualize values, or when comparing >= 3 itemized categories/years.
+- Omit suggestedServiceAction unless sharing/messaging a result to a person makes clear sense (e.g. a bill split or explicit contact mention).
+- Keep numbers exact to Python output.`;
+
+  const promptText = `${cleanPrompt}${contactsHint}`;
+  const interactionInput: unknown =
+    frames.length > 0
+      ? [
+          { type: 'text', text: promptText },
+          ...frames.map((frame) => ({
+            type: 'image',
+            data: frame.imageBase64,
+            mime_type: frame.mimeType,
+          })),
+        ]
+      : promptText;
+
+  const betaAi = getV1BetaClient();
+  const attemptModels = [FREE_TIER_MODELS.primary, FREE_TIER_MODELS.escalation] as const;
+
+  for (const model of attemptModels) {
+    try {
+      const interaction = await createInteractionWithTimeout(
+        betaAi,
+        {
+          model,
+          system_instruction: systemInstruction,
+          input: interactionInput,
+          tools: [{ type: 'code_execution' }, { type: 'google_search' }],
+          store: false,
+        },
+        16000
+      );
+
+      const artifacts = extractCodeExecutionArtifacts(interaction.steps);
+      const rawOutput = [artifacts.combinedModelText, (interaction.output_text || '').trim()]
+        .filter(Boolean)
+        .join('\n\n');
+      const sources = extractSearchCitations(interaction.steps);
+
+      if (rawOutput || artifacts.executionOutput) {
+        return buildComputeResponseFromOutput(
+          rawOutput,
+          cleanPrompt,
+          artifacts.executedPython ? `${model}+code_execution` : model,
+          artifacts,
+          sources,
+          params.contacts
+        );
+      }
+    } catch (err) {
+      console.warn(`[geminiService] Quantitative utility attempt on ${model} failed:`, err);
+    }
+  }
+
+  // Graceful direct synthesis fallback when code_execution tool is transiently unavailable
+  const v1Ai = getV1Client();
+  const fallbackInteraction = await createInteractionWithTimeout(
+    v1Ai,
+    {
+      model: FREE_TIER_MODELS.primary,
+      system_instruction: systemInstruction,
+      input: interactionInput,
+      store: false,
+    },
+    10000
+  );
+  const fallbackText = (fallbackInteraction.output_text || '').trim();
+  return buildComputeResponseFromOutput(
+    fallbackText,
+    cleanPrompt,
+    `${FREE_TIER_MODELS.primary}:direct-fallback`,
+    {},
+    [],
+    params.contacts
+  );
+}
+
+function tryExtractBackgroundDaemonCommand(
+  cleanUtterance: string,
+  decision: DecisionRoutingResult | null
+): OSInterpretationResult | null {
+  const lower = cleanUtterance.toLowerCase();
+  const matchesExplicit =
+    /\b(?:run|start|launch|spawn)\s+(?:a\s+)?(?:background\s+)?(?:research\s+)?daemon\b/.test(lower) ||
+    /\b(?:research|investigate|monitor(?:\s+and\s+compare)?|compare|analyze|track)\b.*\bin\s+(?:the\s+)?background\b/.test(
+      lower
+    ) ||
+    /\bin\s+(?:the\s+)?background\b.*\b(?:research|investigate|monitor|compare|analyze)\b/.test(lower);
+
+  if (!matchesExplicit) return null;
+
+  const cleanedTopic = cleanUtterance
+    .replace(
+      /^(?:please\s+)?(?:run|start|launch|spawn)\s+(?:a\s+)?(?:background\s+)?(?:research\s+)?daemon\s+(?:on|about|for)?\s*/i,
+      ''
+    )
+    .replace(/\bin\s+(?:the\s+)?background\b/gi, '')
+    .trim();
+
+  return {
+    intentType: 'daemon_start',
+    spokenReply: '',
+    decisionRoute: decision
+      ? `${FREE_TIER_MODELS.decision}:${decision.route}->cloud-daemon`
+      : 'cloud-daemon-direct',
+    decisionConfidence: decision?.confidence,
+    daemonDirective: {
+      prompt: cleanUtterance,
+      title: (cleanedTopic || cleanUtterance).slice(0, 68),
+    },
+  };
+}
+
+function normalizeDaemonStatus(raw?: string): DaemonStatus {
+  const lower = (raw || '').toLowerCase();
+  if (lower === 'completed' || lower === 'complete' || lower === 'succeeded') return 'completed';
+  if (lower === 'failed' || lower === 'error') return 'failed';
+  if (lower === 'cancelled' || lower === 'canceled') return 'cancelled';
+  return 'in_progress';
+}
+
+function extractCombinedInteractionText(interaction: InteractionResponseLike): string {
+  const stepTexts: string[] = [];
+  for (const step of interaction.steps ?? []) {
+    if (step.type === 'model_output') {
+      for (const block of step.content ?? []) {
+        if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+          stepTexts.push(block.text.trim());
+        }
+      }
+    }
+  }
+  const combined = stepTexts.join('\n\n').trim();
+  if (combined) return combined;
+  return (interaction.output_text || '').trim();
+}
+
+function extractInteractionErrorMessage(interaction: InteractionResponseLike): string | undefined {
+  if (!Array.isArray(interaction.errors) || interaction.errors.length === 0) return undefined;
+  const first = interaction.errors[0];
+  if (typeof first === 'string') return first;
+  if (first && typeof first === 'object' && typeof first.message === 'string') {
+    return first.message;
+  }
+  return 'Background daemon encountered an error.';
+}
+
+/**
+ * Starts an asynchronous Cloud Kernel Daemon backed by Gemini Interactions API `background: true` + `store: true`.
+ * Falls back cleanly to a synchronous grounded summary if background mode is rejected or completes immediately.
+ */
+export async function startCloudDaemon(prompt: string): Promise<DaemonStartResponse> {
+  const cleanPrompt = prompt.trim().slice(0, 800);
+  const daemonInput = `Perform a thorough, structured, factual research briefing with key findings and comparisons for:\n${cleanPrompt}\n\nKeep the synthesis crisp, clear, and readable in plain paragraphs with concrete facts.`;
+
+  const clientsToTry: Array<{ client: GoogleGenAI; label: string }> = [
+    { client: getV1BetaClient(), label: 'v1beta' },
+    { client: getV1Client(), label: 'v1' },
+  ];
+
+  for (const { client } of clientsToTry) {
+    try {
+      const interaction = await createInteractionWithTimeout(
+        client,
+        {
+          model: FREE_TIER_MODELS.escalation,
+          input: daemonInput,
+          tools: [{ type: 'google_search' }, { type: 'url_context' }],
+          background: true,
+          store: true,
+        },
+        12500
+      );
+
+      const status = normalizeDaemonStatus(interaction.status);
+      const summary = extractCombinedInteractionText(interaction);
+      const sources = extractSearchCitations(interaction.steps);
+
+      if (interaction.id) {
+        return {
+          interactionId: interaction.id,
+          status: summary && status === 'completed' ? 'completed' : status,
+          ...(summary ? { immediateSummary: summary } : {}),
+          ...(sources.length ? { sources } : {}),
+          model: `${FREE_TIER_MODELS.escalation}+background`,
+        };
+      }
+    } catch (err) {
+      console.warn('[geminiService] Background daemon create attempt fell back:', err);
+    }
+  }
+
+  // Graceful synchronous fallback so background research never fails on restricted routes
+  try {
+    const betaAi = getV1BetaClient();
+    const syncInteraction = await createInteractionWithTimeout(
+      betaAi,
+      {
+        model: FREE_TIER_MODELS.escalation,
+        input: daemonInput,
+        tools: [{ type: 'google_search' }],
+        store: false,
+      },
+      12500
+    );
+    const summary = extractCombinedInteractionText(syncInteraction) || 'Research summary ready.';
+    const sources = extractSearchCitations(syncInteraction.steps);
+    return {
+      interactionId: syncInteraction.id || `daemon-sync-${Date.now()}`,
+      status: 'completed',
+      immediateSummary: summary,
+      ...(sources.length ? { sources } : {}),
+      model: `${FREE_TIER_MODELS.escalation}+google_search`,
+    };
+  } catch {
+    const v1Ai = getV1Client();
+    const fallback = await createInteractionWithTimeout(
+      v1Ai,
+      {
+        model: FREE_TIER_MODELS.primary,
+        input: daemonInput,
+        store: false,
+      },
+      9000
+    );
+    const summary = extractCombinedInteractionText(fallback) || 'Research summary ready.';
+    return {
+      interactionId: fallback.id || `daemon-local-${Date.now()}`,
+      status: 'completed',
+      immediateSummary: summary,
+      model: `${FREE_TIER_MODELS.primary}:sync-fallback`,
+    };
+  }
+}
+
+/**
+ * Polls an asynchronous Interactions API background execution job via `interactions.get(id)`.
+ */
+export async function pollCloudDaemon(id: string): Promise<DaemonPollResponse> {
+  const clientsToTry = [getV1BetaClient(), getV1Client()];
+  let lastError: unknown;
+
+  for (const client of clientsToTry) {
+    try {
+      const interactionsApi = (client as unknown as {
+        interactions: { get: (interactionId: string) => Promise<InteractionResponseLike> };
+      }).interactions;
+      const interaction = await withTimeout(
+        interactionsApi.get(id),
+        9000,
+        'Gemini Interactions Get'
+      );
+      const status = normalizeDaemonStatus(interaction.status);
+      const errorMsg = extractInteractionErrorMessage(interaction);
+      const summary = extractCombinedInteractionText(interaction);
+      const sources = extractSearchCitations(interaction.steps);
+
+      return {
+        id: interaction.id || id,
+        status: errorMsg && status !== 'completed' ? 'failed' : status,
+        ...(summary ? { summary } : {}),
+        ...(sources.length ? { sources } : {}),
+        ...(errorMsg ? { error: errorMsg } : {}),
+      };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Unable to poll background daemon.');
+}
+
+/**
+ * Cancels an asynchronous Interactions API background execution job via `interactions.cancel(id)`.
+ */
+export async function cancelCloudDaemon(id: string): Promise<{ id: string; status: 'cancelled' }> {
+  const clientsToTry = [getV1BetaClient(), getV1Client()];
+  for (const client of clientsToTry) {
+    try {
+      const interactionsApi = (client as unknown as {
+        interactions: { cancel: (interactionId: string) => Promise<InteractionResponseLike> };
+      }).interactions;
+      await withTimeout(interactionsApi.cancel(id), 7500, 'Gemini Interactions Cancel');
+      return { id, status: 'cancelled' };
+    } catch {
+      // Try secondary client or return clean cancelled acknowledgment
+    }
+  }
+  return { id, status: 'cancelled' };
 }

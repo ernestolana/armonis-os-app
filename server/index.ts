@@ -7,21 +7,27 @@ import { fileURLToPath } from 'node:url';
 import {
   FREE_TIER_MODELS,
   analyzeCameraVision,
+  cancelCloudDaemon,
   evaluateProactiveRoutine,
   extractHttpStatus,
   interpretOSCommand,
   mintLiveEphemeralToken,
+  pollCloudDaemon,
   queryMemoryVault,
+  runQuantitativeUtility,
   semanticSearchSettings,
+  startCloudDaemon,
   synthesizeBriefSpeech,
   transcribeAudioBase64,
 } from './geminiService.js';
+import { orchestrateWorkspaceIntent } from './workspaceService.js';
 import type {
   ContactAffinity,
   MemoryVaultItem,
   OSInterpretRequest,
   VisionAnalysisMode,
   VisionFrameInput,
+  WorkspaceStateSnapshot,
 } from '../shared/types.js';
 
 const app = express();
@@ -77,7 +83,7 @@ app.get('/api/health', (_req, res) => {
       embedding: FREE_TIER_MODELS.embedding,
       live: FREE_TIER_MODELS.live,
     },
-    groundingTools: ['google_search', 'google_maps', 'url_context'],
+    groundingTools: ['google_search', 'google_maps', 'url_context', 'code_execution'],
     mapsPlatformEmbed: Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY),
   });
 });
@@ -341,6 +347,150 @@ app.post('/api/os/proactive-routine', async (req, res) => {
     const status = resolveErrorStatus(err);
     const message = err instanceof Error ? err.message : 'Proactive routine evaluation failed';
     console.error('[/api/os/proactive-routine] Error:', message);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/os/compute', async (req, res) => {
+  try {
+    const body = (req.body || {}) as {
+      prompt?: unknown;
+      frames?: unknown;
+      contacts?: unknown;
+    };
+
+    if (typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.trim().length > 800) {
+      res.status(400).json({ error: 'Prompt must be between 1 and 800 characters.' });
+      return;
+    }
+
+    const sanitizedFrames: VisionFrameInput[] = [];
+    if (body.frames !== undefined) {
+      if (!Array.isArray(body.frames) || body.frames.length > 3) {
+        res.status(400).json({ error: 'Provide up to 3 image frames.' });
+        return;
+      }
+      for (const rawFrame of body.frames) {
+        const f = rawFrame as { imageBase64?: unknown; mimeType?: unknown };
+        if (
+          typeof f?.imageBase64 !== 'string' ||
+          f.imageBase64.length < 32 ||
+          f.imageBase64.length > MAX_IMAGE_BASE64_CHARS
+        ) {
+          res.status(400).json({ error: 'Invalid or oversized image frame.' });
+          return;
+        }
+        const rawMime =
+          typeof f.mimeType === 'string' ? f.mimeType.split(';')[0].trim().toLowerCase() : 'image/jpeg';
+        const safeMime = ALLOWED_IMAGE_MIMES.has(rawMime) ? rawMime : 'image/jpeg';
+        sanitizedFrames.push({ imageBase64: f.imageBase64, mimeType: safeMime });
+      }
+    }
+
+    const sanitizedContacts: ContactAffinity[] | undefined = Array.isArray(body.contacts)
+      ? (body.contacts.slice(0, 20) as ContactAffinity[])
+      : undefined;
+
+    const result = await runQuantitativeUtility({
+      prompt: body.prompt.trim(),
+      frames: sanitizedFrames.length > 0 ? sanitizedFrames : undefined,
+      contacts: sanitizedContacts,
+    });
+    res.json(result);
+  } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
+    const message = err instanceof Error ? err.message : 'Quantitative calculation failed';
+    console.error('[/api/os/compute] Error:', message);
+    res.status(status).json({
+      error: status === 429 ? 'Gemini free-tier rate limit reached. Please retry in a moment.' : message,
+    });
+  }
+});
+
+app.post('/api/os/workspace', async (req, res) => {
+  try {
+    const body = (req.body || {}) as {
+      utterance?: unknown;
+      snapshot?: unknown;
+      googleAccessToken?: unknown;
+    };
+
+    if (typeof body.utterance !== 'string' || !body.utterance.trim() || body.utterance.trim().length > 800) {
+      res.status(400).json({ error: 'Utterance must be between 1 and 800 characters.' });
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    const bearerFromHeader =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : undefined;
+    const requestScopedToken =
+      typeof body.googleAccessToken === 'string' && body.googleAccessToken.trim()
+        ? body.googleAccessToken.trim()
+        : bearerFromHeader;
+
+    const result = await orchestrateWorkspaceIntent({
+      utterance: body.utterance.trim(),
+      snapshot: body.snapshot as WorkspaceStateSnapshot | undefined,
+      googleAccessToken: requestScopedToken,
+    });
+    res.json(result);
+  } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
+    const message = err instanceof Error ? err.message : 'Workspace orchestration failed';
+    console.error('[/api/os/workspace] Error:', message);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/os/daemon/start', async (req, res) => {
+  try {
+    const body = (req.body || {}) as { prompt?: unknown };
+    if (typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.trim().length > 800) {
+      res.status(400).json({ error: 'Prompt must be between 1 and 800 characters.' });
+      return;
+    }
+    const result = await startCloudDaemon(body.prompt.trim());
+    res.json(result);
+  } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
+    const message = err instanceof Error ? err.message : 'Failed to start cloud daemon';
+    console.error('[/api/os/daemon/start] Error:', message);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.get('/api/os/daemon/:id', async (req, res) => {
+  try {
+    const id = req.params.id;
+    if (!id || !INTERACTION_ID_REGEX.test(id)) {
+      res.status(400).json({ error: 'Invalid daemon interaction ID.' });
+      return;
+    }
+    const result = await pollCloudDaemon(id);
+    res.json(result);
+  } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
+    const message = err instanceof Error ? err.message : 'Failed to poll cloud daemon';
+    console.error('[/api/os/daemon/:id] Error:', message);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/os/daemon/:id/cancel', async (req, res) => {
+  try {
+    const id = req.params.id;
+    if (!id || !INTERACTION_ID_REGEX.test(id)) {
+      res.status(400).json({ error: 'Invalid daemon interaction ID.' });
+      return;
+    }
+    const result = await cancelCloudDaemon(id);
+    res.json(result);
+  } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
+    const message = err instanceof Error ? err.message : 'Failed to cancel cloud daemon';
+    console.error('[/api/os/daemon/:id/cancel] Error:', message);
     res.status(status).json({ error: message });
   }
 });

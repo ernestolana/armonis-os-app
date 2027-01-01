@@ -16,6 +16,7 @@ import {
   Bluetooth,
   Moon,
   Plane,
+  Sparkles,
   WifiOff,
   Zap,
 } from 'lucide-react';
@@ -24,7 +25,10 @@ import type {
   BackgroundTask,
   CameraLaunchDirective,
   ClockFormatMode,
+  ComputeUtilityResponse,
   ConnectorProfile,
+  DaemonPollResponse,
+  DaemonStartResponse,
   EphemeralSettingMutation,
   GroundedResponsePayload,
   KernelTelemetryEntry,
@@ -38,7 +42,14 @@ import type {
   ProactiveRoutineResponse,
   ServiceExecutionDirective,
   VerbCategory,
+  WorkspaceMutationAction,
+  WorkspaceOrchestrationResponse,
+  WorkspaceStateSnapshot,
 } from '../shared/types';
+import {
+  WORKSPACE_TWIN_STORAGE_KEY,
+  createDefaultWorkspaceSnapshot,
+} from '../shared/workspaceSeed';
 import {
   DEFAULT_CONNECTORS,
   DEFAULT_CONTACTS,
@@ -58,6 +69,8 @@ import { GoogleMapsView } from './components/GoogleMapsView';
 import { MemoryVaultOverlay } from './components/MemoryVaultOverlay';
 import { LiveInterpreterOverlay } from './components/LiveInterpreterOverlay';
 import { KernelTelemetryOverlay } from './components/KernelTelemetryOverlay';
+import { ComputeResultOverlay } from './components/ComputeResultOverlay';
+import { WorkspaceOverlay } from './components/WorkspaceOverlay';
 import { resolveOfflineCommand } from './utils/offlineKernel';
 import { maskSensitiveText, rehydrateObjectStrings } from './utils/privacyShield';
 import { usePWAInstall } from './hooks/usePWAInstall';
@@ -75,7 +88,9 @@ type ActiveOverlay =
   | 'camera'
   | 'memory_vault'
   | 'live_interpreter'
-  | 'telemetry';
+  | 'telemetry'
+  | 'compute_result'
+  | 'workspace';
 
 const KEYBOARD_NUMBERS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
 const KEYBOARD_ROWS = [
@@ -210,6 +225,7 @@ export default function App() {
   const [ambiguityOptions, setAmbiguityOptions] = useState<AmbiguityOption[]>([]);
   const [ambiguityPrompt, setAmbiguityPrompt] = useState<string>('');
   const [groundedResult, setGroundedResult] = useState<GroundedResponsePayload | null>(null);
+  const [computeResult, setComputeResult] = useState<ComputeUtilityResponse | null>(null);
   const [cameraDirective, setCameraDirective] = useState<CameraLaunchDirective | null>(null);
   const [liveDirective, setLiveDirective] = useState<LiveInterpreterDirective | null>(null);
   const [mapEmbedMode, setMapEmbedMode] = useState<MapEmbedMode>('place');
@@ -259,6 +275,64 @@ export default function App() {
   const deleteMemoryItem = useCallback((id: string) => {
     setMemoryVault((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  // Dual-Mode Google Workspace Fabric (Zero-Login Digital Twin in localStorage; OAuth token strictly in React memory)
+  const [workspaceSnapshot, setWorkspaceSnapshot] = useState<WorkspaceStateSnapshot>(() => {
+    if (typeof window === 'undefined') return createDefaultWorkspaceSnapshot();
+    try {
+      const raw = window.localStorage.getItem(WORKSPACE_TWIN_STORAGE_KEY);
+      if (!raw) return createDefaultWorkspaceSnapshot();
+      const parsed = JSON.parse(raw) as Partial<WorkspaceStateSnapshot>;
+      if (
+        Array.isArray(parsed.events) &&
+        Array.isArray(parsed.emails) &&
+        Array.isArray(parsed.tasks) &&
+        Array.isArray(parsed.docs)
+      ) {
+        return {
+          mode: 'twin',
+          events: parsed.events,
+          emails: parsed.emails,
+          tasks: parsed.tasks,
+          docs: parsed.docs,
+        };
+      }
+      return createDefaultWorkspaceSnapshot();
+    } catch {
+      return createDefaultWorkspaceSnapshot();
+    }
+  });
+  const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(null);
+  const [isWorkspaceSyncing, setIsWorkspaceSyncing] = useState(false);
+  const [workspaceLastSummary, setWorkspaceLastSummary] = useState('');
+  const [workspaceLastMutations, setWorkspaceLastMutations] = useState<WorkspaceMutationAction[]>([]);
+
+  const workspaceSnapshotRef = useRef(workspaceSnapshot);
+  useEffect(() => {
+    workspaceSnapshotRef.current = workspaceSnapshot;
+    if (workspaceSnapshot.mode === 'twin') {
+      try {
+        window.localStorage.setItem(WORKSPACE_TWIN_STORAGE_KEY, JSON.stringify(workspaceSnapshot));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+  }, [workspaceSnapshot]);
+
+  const googleAccessTokenRef = useRef(googleAccessToken);
+  useEffect(() => {
+    googleAccessTokenRef.current = googleAccessToken;
+  }, [googleAccessToken]);
+
+  const dndRef = useRef(dnd);
+  useEffect(() => {
+    dndRef.current = dnd;
+  }, [dnd]);
+
+  const backgroundTasksRef = useRef(backgroundTasks);
+  useEffect(() => {
+    backgroundTasksRef.current = backgroundTasks;
+  }, [backgroundTasks]);
 
   // Rolling 15-call Kernel Telemetry Ring Buffer
   const [telemetryLog, setTelemetryLog] = useState<KernelTelemetryEntry[]>([]);
@@ -627,6 +701,300 @@ export default function App() {
     setIsProcessing(false);
     setResolvingUtterance('');
   }, []);
+
+  const playDaemonCompleteChime = useCallback(() => {
+    if (dndRef.current || typeof window === 'undefined') return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const notes = [1046.5, 1318.51]; // Soft C6 -> E6 gentle crystalline chime
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + i * 0.13);
+        gain.gain.setValueAtTime(0.0001, now + i * 0.13);
+        gain.gain.exponentialRampToValueAtTime(0.04, now + i * 0.13 + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.13 + 0.34);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + i * 0.13);
+        osc.stop(now + i * 0.13 + 0.36);
+      });
+      window.setTimeout(() => {
+        void ctx.close().catch(() => {});
+      }, 700);
+    } catch {
+      // Ignore Web Audio restriction errors
+    }
+  }, []);
+
+  const runWorkspaceCommand = useCallback(
+    async (
+      utterance: string,
+      opts?: { tokenOverride?: string | null; openOverlay?: boolean }
+    ) => {
+      const trimmed = utterance.trim();
+      if (!trimmed) return;
+      if (opts?.openOverlay) {
+        setOverlay('workspace');
+      }
+      setIsWorkspaceSyncing(true);
+      const started = performance.now();
+      const isSyncSentinel = trimmed === '__sync_workspace__';
+      const masked = isSyncSentinel
+        ? { sanitizedText: trimmed, maskedCount: 0 }
+        : maskSensitiveText(trimmed);
+
+      const activeToken =
+        opts?.tokenOverride !== undefined ? opts.tokenOverride : googleAccessTokenRef.current;
+
+      try {
+        const resp = await fetch('/api/os/workspace', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+          },
+          body: JSON.stringify({
+            utterance: masked.sanitizedText,
+            snapshot: workspaceSnapshotRef.current,
+            ...(activeToken ? { googleAccessToken: activeToken } : {}),
+          }),
+        });
+        const rawData = (await resp.json()) as WorkspaceOrchestrationResponse & { error?: string };
+        if (!resp.ok) {
+          throw new Error(rawData.error || 'Workspace orchestration failed.');
+        }
+        const data = rehydrateObjectStrings(rawData);
+        setWorkspaceSnapshot(data.updatedSnapshot);
+        setWorkspaceLastSummary(data.spokenSummary);
+        setWorkspaceLastMutations(data.appliedMutations);
+        recordTelemetry({
+          utterance: isSyncSentinel ? 'Sync Google Workspace' : trimmed,
+          endpoint: '/api/os/workspace',
+          decisionRoute: `${data.updatedSnapshot.mode}:${data.model}`,
+          latencyMs: Math.round(performance.now() - started),
+          zeroOutputTokenSaved: false,
+          offlineHandled: false,
+          privacyMaskedCount: masked.maskedCount,
+        });
+        if (!isSyncSentinel && (settings.voiceReplies || settings.eyesFreeMode) && data.spokenSummary) {
+          void speakBrief(data.spokenSummary, { force: settings.eyesFreeMode });
+        }
+      } catch (err: unknown) {
+        setWorkspaceLastSummary(
+          err instanceof Error ? err.message : 'Unable to reach Workspace Fabric right now.'
+        );
+        setWorkspaceLastMutations([]);
+      } finally {
+        setIsWorkspaceSyncing(false);
+      }
+    },
+    [recordTelemetry, settings.eyesFreeMode, settings.voiceReplies, speakBrief]
+  );
+
+  const startCloudDaemonTask = useCallback(
+    async (prompt: string, title?: string) => {
+      const cleanPrompt = prompt.trim();
+      if (!cleanPrompt) return;
+      const taskId = `daemon-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const cleanTitle = (title || cleanPrompt).slice(0, 68);
+      const masked = maskSensitiveText(cleanPrompt);
+      const started = performance.now();
+
+      const pendingTask: BackgroundTask = {
+        id: taskId,
+        connectorId: 'cloud-daemon',
+        serviceName: 'Cloud Daemon',
+        categoryVerb: 'Learn',
+        title: cleanTitle,
+        statusText: `Cloud Daemon · Researching ${cleanTitle}`,
+        surfaceType: 'knowledge',
+        payload: { prompt: cleanPrompt },
+        startedAt: Date.now(),
+        daemonStatus: 'in_progress',
+        daemonPrompt: cleanPrompt,
+      };
+
+      setBackgroundTasks((prev) => [pendingTask, ...prev]);
+      setOverlay('none');
+
+      try {
+        const resp = await fetch('/api/os/daemon/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: masked.sanitizedText }),
+        });
+        const rawData = (await resp.json()) as DaemonStartResponse & { error?: string };
+        if (!resp.ok) {
+          throw new Error(rawData.error || 'Could not start background daemon.');
+        }
+        const data = rehydrateObjectStrings(rawData);
+        recordTelemetry({
+          utterance: cleanPrompt,
+          endpoint: '/api/os/daemon/start',
+          decisionRoute: data.model,
+          interactionId: data.interactionId,
+          latencyMs: Math.round(performance.now() - started),
+          zeroOutputTokenSaved: false,
+          offlineHandled: false,
+          privacyMaskedCount: masked.maskedCount,
+        });
+
+        const completedImmediately = data.status === 'completed' && Boolean(data.immediateSummary);
+        setBackgroundTasks((prev) =>
+          prev.map((t) =>
+            t.id === taskId
+              ? {
+                  ...t,
+                  daemonInteractionId: data.interactionId,
+                  daemonStatus: completedImmediately ? 'completed' : data.status,
+                  statusText: completedImmediately
+                    ? `Cloud Daemon · Ready — tap to view`
+                    : `Cloud Daemon · Researching...`,
+                  ...(data.immediateSummary ? { daemonResultSummary: data.immediateSummary } : {}),
+                  ...(data.sources ? { daemonSources: data.sources } : {}),
+                }
+              : t
+          )
+        );
+
+        if (completedImmediately) {
+          playDaemonCompleteChime();
+          triggerHaptic([16, 40, 16]);
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Background research failed';
+        setBackgroundTasks((prev) =>
+          prev.map((t) =>
+            t.id === taskId
+              ? { ...t, daemonStatus: 'failed', statusText: `Cloud Daemon · ${msg}` }
+              : t
+          )
+        );
+      }
+    },
+    [playDaemonCompleteChime, recordTelemetry, triggerHaptic]
+  );
+
+  const cancelCloudDaemonTask = useCallback(async (taskId?: string) => {
+    const target = taskId
+      ? backgroundTasksRef.current.find((t) => t.id === taskId)
+      : backgroundTasksRef.current.find(
+          (t) => t.connectorId === 'cloud-daemon' && t.daemonStatus === 'in_progress'
+        ) || backgroundTasksRef.current.find((t) => t.connectorId === 'cloud-daemon');
+
+    if (!target) return;
+
+    setBackgroundTasks((prev) => prev.filter((t) => t.id !== target.id));
+
+    if (target.daemonInteractionId && target.daemonStatus === 'in_progress') {
+      try {
+        await fetch(`/api/os/daemon/${encodeURIComponent(target.daemonInteractionId)}/cancel`, {
+          method: 'POST',
+        });
+      } catch {
+        // Already removed from local background queue
+      }
+    }
+  }, []);
+
+  // Non-blocking 3.5-second polling loop for active Cloud Kernel Daemons
+  const hasActiveDaemons = useMemo(
+    () =>
+      backgroundTasks.some(
+        (t) =>
+          t.connectorId === 'cloud-daemon' &&
+          t.daemonStatus === 'in_progress' &&
+          Boolean(t.daemonInteractionId)
+      ),
+    [backgroundTasks]
+  );
+
+  useEffect(() => {
+    if (!hasActiveDaemons) return;
+    let cancelled = false;
+    let pollingInFlight = false;
+
+    const pollOnce = async () => {
+      if (pollingInFlight || cancelled) return;
+      const activeDaemons = backgroundTasksRef.current.filter(
+        (t) =>
+          t.connectorId === 'cloud-daemon' &&
+          t.daemonStatus === 'in_progress' &&
+          Boolean(t.daemonInteractionId)
+      );
+      if (activeDaemons.length === 0) return;
+
+      pollingInFlight = true;
+      try {
+        await Promise.all(
+          activeDaemons.map(async (task) => {
+            const interactionId = task.daemonInteractionId;
+            if (!interactionId) return;
+            try {
+              const resp = await fetch(`/api/os/daemon/${encodeURIComponent(interactionId)}`);
+              if (!resp.ok) return;
+              const rawPoll = (await resp.json()) as DaemonPollResponse;
+              if (cancelled) return;
+              const poll = rehydrateObjectStrings(rawPoll);
+
+              if (poll.status === 'completed') {
+                setBackgroundTasks((prev) =>
+                  prev.map((t) =>
+                    t.id === task.id
+                      ? {
+                          ...t,
+                          daemonStatus: 'completed',
+                          statusText: 'Cloud Daemon · Ready — tap to view',
+                          daemonResultSummary: poll.summary || 'Background research complete.',
+                          daemonSources: poll.sources,
+                        }
+                      : t
+                  )
+                );
+                playDaemonCompleteChime();
+                triggerHaptic([16, 40, 16]);
+              } else if (poll.status === 'failed' || poll.status === 'cancelled') {
+                setBackgroundTasks((prev) =>
+                  prev.map((t) =>
+                    t.id === task.id
+                      ? {
+                          ...t,
+                          daemonStatus: poll.status,
+                          statusText:
+                            poll.status === 'cancelled'
+                              ? 'Cloud Daemon · Cancelled'
+                              : `Cloud Daemon · ${poll.error || 'Failed'}`,
+                        }
+                      : t
+                  )
+                );
+              }
+            } catch {
+              // Retry quietly on next 3.5s interval
+            }
+          })
+        );
+      } finally {
+        pollingInFlight = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void pollOnce();
+    }, 3500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [hasActiveDaemons, playDaemonCompleteChime, triggerHaptic]);
 
   const findMatchingBackgroundTask = useCallback(
     (rawQuery: string): BackgroundTask | undefined => {
@@ -1000,6 +1368,21 @@ export default function App() {
           return;
         }
 
+        if (action === 'open_workspace') {
+          keyboardOriginOverlayRef.current = 'none';
+          setOverlay('workspace');
+          return;
+        }
+
+        if (action === 'cancel_daemon') {
+          keyboardOriginOverlayRef.current = 'none';
+          void cancelCloudDaemonTask();
+          setBriefStatusReply('Background daemon cancelled.');
+          window.setTimeout(() => setBriefStatusReply(''), 2800);
+          setOverlay('none');
+          return;
+        }
+
         if (action === 'switch_task') {
           if (backgroundTasks.length === 0) {
             setOverlay('running_actions');
@@ -1122,6 +1505,33 @@ export default function App() {
         return;
       }
 
+      if (res.intentType === 'compute_utility' && res.computeResult) {
+        keyboardOriginOverlayRef.current = 'none';
+        setBriefStatusReply('');
+        setComputeResult(res.computeResult);
+        setOverlay('compute_result');
+        if ((settings.voiceReplies || settings.eyesFreeMode) && res.spokenReply?.trim()) {
+          void speakBrief(res.spokenReply.trim(), { force: settings.eyesFreeMode });
+        }
+        return;
+      }
+
+      if (res.intentType === 'workspace_action' && res.workspaceAction) {
+        keyboardOriginOverlayRef.current = 'none';
+        setBriefStatusReply('');
+        void runWorkspaceCommand(res.workspaceAction.utterance, {
+          openOverlay: res.workspaceAction.openOverlay !== false,
+        });
+        return;
+      }
+
+      if (res.intentType === 'daemon_start' && res.daemonDirective) {
+        keyboardOriginOverlayRef.current = 'none';
+        setBriefStatusReply('');
+        void startCloudDaemonTask(res.daemonDirective.prompt, res.daemonDirective.title);
+        return;
+      }
+
       if (res.intentType === 'connector_auth' && res.targetAuthConnectorId) {
         keyboardOriginOverlayRef.current = 'none';
         setBriefStatusReply('');
@@ -1155,6 +1565,7 @@ export default function App() {
       applySettingMutation,
       backgroundTasks,
       cameraDirective,
+      cancelCloudDaemonTask,
       connectors,
       executeMacroSteps,
       findMatchingBackgroundTask,
@@ -1163,10 +1574,12 @@ export default function App() {
       pauseForManualEdit,
       pendingAuthConnector,
       recordTelemetry,
+      runWorkspaceCommand,
       settings.eyesFreeMode,
       settings.voiceReplies,
       spawnOrUpdateTask,
       speakBrief,
+      startCloudDaemonTask,
       triggerEphemeralHUD,
       triggerHaptic,
     ]
@@ -1915,50 +2328,88 @@ export default function App() {
 
             {!dnd && backgroundTasks.length > 0 && (
               <div className="mt-9 w-full space-y-3.5 max-h-44 overflow-y-auto no-scrollbar px-1">
-                {backgroundTasks.map((task) => (
-                  <div
-                    key={task.id}
-                    className="flex items-center justify-between gap-3 py-1 text-left transition animate-fade-up"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setForegroundTaskId(task.id);
-                        if (task.surfaceType === 'map') {
-                          const savedMode = String(task.payload.mapMode || 'place');
-                          setMapEmbedMode(
-                            savedMode === 'directions' || savedMode === 'search' ? savedMode : 'place'
-                          );
-                        }
-                        setOverlay('foreground_task');
-                      }}
-                      className="flex items-center gap-3 min-w-0 flex-1 text-left group"
+                {backgroundTasks.map((task) => {
+                  const isDaemon = task.connectorId === 'cloud-daemon';
+                  const isDaemonRunning = isDaemon && task.daemonStatus === 'in_progress';
+                  const isDaemonReady = isDaemon && task.daemonStatus === 'completed';
+
+                  return (
+                    <div
+                      key={task.id}
+                      className={`flex items-center justify-between gap-3 py-1 text-left transition animate-fade-up ${
+                        isDaemonRunning ? 'animate-pulse' : ''
+                      }`}
                     >
-                      <span className="shrink-0 text-white/55 group-hover:text-white/90 transition">
-                        {task.surfaceType === 'map' && <Navigation className="w-4 h-4" />}
-                        {task.surfaceType === 'ride' && <Car className="w-4 h-4" />}
-                        {task.surfaceType === 'message' && <MessageSquare className="w-4 h-4" />}
-                        {task.surfaceType === 'video' && <Play className="w-4 h-4" />}
-                      </span>
-                      <span className="min-w-0 block">
-                        <span className="block text-[10px] text-white/38 uppercase tracking-widest">
-                          {task.serviceName}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isDaemon) {
+                            if (isDaemonReady && task.daemonResultSummary) {
+                              setGroundedResult({
+                                kind: 'search',
+                                title: task.title,
+                                summary: task.daemonResultSummary,
+                                sources: task.daemonSources,
+                              });
+                              setOverlay('grounded_result');
+                            } else if (isDaemonRunning) {
+                              setBriefStatusReply('Cloud Daemon is still researching in the background...');
+                              window.setTimeout(() => setBriefStatusReply(''), 3000);
+                            }
+                            return;
+                          }
+                          setForegroundTaskId(task.id);
+                          if (task.surfaceType === 'map') {
+                            const savedMode = String(task.payload.mapMode || 'place');
+                            setMapEmbedMode(
+                              savedMode === 'directions' || savedMode === 'search' ? savedMode : 'place'
+                            );
+                          }
+                          setOverlay('foreground_task');
+                        }}
+                        className="flex items-center gap-3 min-w-0 flex-1 text-left group"
+                      >
+                        <span className="shrink-0 text-white/55 group-hover:text-white/90 transition">
+                          {isDaemon && (
+                            <Sparkles
+                              className={`w-4 h-4 ${
+                                isDaemonReady ? 'text-emerald-200/90' : 'text-sky-200/85'
+                              }`}
+                            />
+                          )}
+                          {!isDaemon && task.surfaceType === 'map' && <Navigation className="w-4 h-4" />}
+                          {!isDaemon && task.surfaceType === 'ride' && <Car className="w-4 h-4" />}
+                          {!isDaemon && task.surfaceType === 'message' && (
+                            <MessageSquare className="w-4 h-4" />
+                          )}
+                          {!isDaemon && task.surfaceType === 'video' && <Play className="w-4 h-4" />}
                         </span>
-                        <span className="block text-sm font-light text-white/85 group-hover:text-white truncate transition">
-                          {task.statusText}
+                        <span className="min-w-0 block">
+                          <span className="block text-[10px] text-white/38 uppercase tracking-widest">
+                            {task.serviceName}
+                          </span>
+                          <span className="block text-sm font-light text-white/85 group-hover:text-white truncate transition">
+                            {task.statusText}
+                          </span>
                         </span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBackgroundTasks((prev) => prev.filter((t) => t.id !== task.id))}
-                      className="p-1.5 text-white/30 hover:text-white/80 transition"
-                      aria-label="Dismiss notification"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isDaemon) {
+                            void cancelCloudDaemonTask(task.id);
+                          } else {
+                            setBackgroundTasks((prev) => prev.filter((t) => t.id !== task.id));
+                          }
+                        }}
+                        className="p-1.5 text-white/30 hover:text-white/80 transition"
+                        aria-label={isDaemon ? `Cancel ${task.title}` : 'Dismiss notification'}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2478,6 +2929,8 @@ export default function App() {
                 <div className="space-y-6">
                   {backgroundTasks.map((task) => {
                     const isLastForeground = task.id === foregroundTaskId;
+                    const isDaemon = task.connectorId === 'cloud-daemon';
+                    const isDaemonReady = isDaemon && task.daemonStatus === 'completed';
                     return (
                       <div
                         key={task.id}
@@ -2487,6 +2940,20 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             triggerHaptic(8);
+                            if (isDaemon) {
+                              if (isDaemonReady && task.daemonResultSummary) {
+                                setGroundedResult({
+                                  kind: 'search',
+                                  title: task.title,
+                                  summary: task.daemonResultSummary,
+                                  sources: task.daemonSources,
+                                });
+                                setOverlay('grounded_result');
+                              } else {
+                                setOverlay('none');
+                              }
+                              return;
+                            }
                             setForegroundTaskId(task.id);
                             if (task.surfaceType === 'map') {
                               const savedMode = String(task.payload.mapMode || 'place');
@@ -2501,10 +2968,19 @@ export default function App() {
                           className="flex items-center gap-3.5 min-w-0 flex-1 text-left group"
                         >
                           <span className="shrink-0 text-white/55 group-hover:text-white transition">
-                            {task.surfaceType === 'map' && <Navigation className="w-4 h-4" />}
-                            {task.surfaceType === 'ride' && <Car className="w-4 h-4" />}
-                            {task.surfaceType === 'message' && <MessageSquare className="w-4 h-4" />}
-                            {task.surfaceType === 'video' && <Play className="w-4 h-4" />}
+                            {isDaemon && (
+                              <Sparkles
+                                className={`w-4 h-4 ${
+                                  isDaemonReady ? 'text-emerald-200/90' : 'text-sky-200/85 animate-pulse'
+                                }`}
+                              />
+                            )}
+                            {!isDaemon && task.surfaceType === 'map' && <Navigation className="w-4 h-4" />}
+                            {!isDaemon && task.surfaceType === 'ride' && <Car className="w-4 h-4" />}
+                            {!isDaemon && task.surfaceType === 'message' && (
+                              <MessageSquare className="w-4 h-4" />
+                            )}
+                            {!isDaemon && task.surfaceType === 'video' && <Play className="w-4 h-4" />}
                           </span>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
@@ -2530,15 +3006,19 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             triggerHaptic(10);
-                            setBackgroundTasks((prev) => prev.filter((t) => t.id !== task.id));
+                            if (isDaemon) {
+                              void cancelCloudDaemonTask(task.id);
+                            } else {
+                              setBackgroundTasks((prev) => prev.filter((t) => t.id !== task.id));
+                            }
                             if (foregroundTaskId === task.id) {
                               setForegroundTaskId(null);
                             }
                           }}
                           className="shrink-0 py-1.5 px-2 text-xs font-light tracking-wider uppercase text-white/38 hover:text-white transition"
-                          aria-label={`Exit ${task.title}`}
+                          aria-label={isDaemon ? `Cancel ${task.title}` : `Exit ${task.title}`}
                         >
-                          Exit
+                          {isDaemon ? 'Cancel' : 'Exit'}
                         </button>
                       </div>
                     );
@@ -2600,13 +3080,82 @@ export default function App() {
             launchDirective={cameraDirective}
             speechLanguage={settings.speechLanguage}
             eyesFreeMode={settings.eyesFreeMode}
+            contacts={DEFAULT_CONTACTS}
             onTriggerHaptic={triggerHaptic}
             onSpeakText={(text) => speakBrief(text, { force: true })}
             onSaveToMemory={(title, content) => addMemoryItem(title, content, 'camera')}
+            onOpenComputeResult={(result, prompt, latencyMs, privacyMaskedCount) => {
+              recordTelemetry({
+                utterance: prompt,
+                endpoint: '/api/os/compute',
+                decisionRoute: result.model,
+                latencyMs,
+                zeroOutputTokenSaved: false,
+                offlineHandled: false,
+                privacyMaskedCount,
+              });
+              setComputeResult(result);
+              setCameraDirective(null);
+              setOverlay('compute_result');
+            }}
             onClose={() => {
               setCameraDirective(null);
               setOverlay('none');
             }}
+          />
+        )}
+
+        {/* OVERLAY 2H: INVISIBLE OS QUANTITATIVE UTILITY (PYTHON CODE_EXECUTION) */}
+        {overlay === 'compute_result' && computeResult && (
+          <ComputeResultOverlay
+            backgroundColor={backgroundColor}
+            result={computeResult}
+            onSaveToMemory={(title, content) => addMemoryItem(title, content, 'voice')}
+            onSpeakResult={(text) => speakBrief(text, { force: true })}
+            onExecuteServiceAction={(action) => spawnOrUpdateTask(action, connectors)}
+            onClose={() => setOverlay('none')}
+          />
+        )}
+
+        {/* OVERLAY 2I: DUAL-MODE GOOGLE WORKSPACE FABRIC (DIGITAL TWIN + OPT-IN OAUTH) */}
+        {overlay === 'workspace' && (
+          <WorkspaceOverlay
+            backgroundColor={backgroundColor}
+            snapshot={workspaceSnapshot}
+            isSyncing={isWorkspaceSyncing}
+            lastSummary={workspaceLastSummary}
+            lastMutations={workspaceLastMutations}
+            onRunCommand={(cmd) => runWorkspaceCommand(cmd)}
+            onToggleTask={(taskId) => {
+              setWorkspaceSnapshot((prev) => ({
+                ...prev,
+                tasks: prev.tasks.map((t) =>
+                  t.id === taskId
+                    ? {
+                        ...t,
+                        completed: !t.completed,
+                        dueLabel: !t.completed ? 'Completed' : 'Today',
+                      }
+                    : t
+                ),
+              }));
+            }}
+            onGoogleTokenAcquired={async (accessToken) => {
+              setGoogleAccessToken(accessToken);
+              await runWorkspaceCommand('__sync_workspace__', { tokenOverride: accessToken });
+            }}
+            onDisconnectGoogle={() => {
+              setGoogleAccessToken(null);
+              setWorkspaceLastSummary('');
+              setWorkspaceLastMutations([]);
+              setWorkspaceSnapshot(createDefaultWorkspaceSnapshot());
+            }}
+            onResetTwin={() => {
+              setWorkspaceLastSummary('');
+              setWorkspaceLastMutations([]);
+              setWorkspaceSnapshot(createDefaultWorkspaceSnapshot());
+            }}
+            onClose={() => setOverlay('none')}
           />
         )}
 

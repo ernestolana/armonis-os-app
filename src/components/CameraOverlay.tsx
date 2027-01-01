@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowUp,
   BookmarkPlus,
+  Calculator,
   Camera,
   Check,
   Copy,
@@ -28,19 +29,29 @@ import type {
   CameraFacingMode,
   CameraLaunchDirective,
   CameraLaunchMode,
+  ComputeUtilityResponse,
+  ContactAffinity,
   SpeechLanguageCode,
   VisionAnalysisMode,
   VisionAnalysisResponse,
   VisionFrameInput,
 } from '../../shared/types';
+import { maskSensitiveText, rehydrateObjectStrings } from '../utils/privacyShield';
 
 interface CameraOverlayProps {
   launchDirective: CameraLaunchDirective;
   speechLanguage: SpeechLanguageCode;
   eyesFreeMode?: boolean;
+  contacts?: ContactAffinity[];
   onTriggerHaptic: (pattern?: number | number[]) => void;
   onSpeakText: (text: string) => Promise<void>;
   onSaveToMemory?: (title: string, content: string) => void;
+  onOpenComputeResult?: (
+    result: ComputeUtilityResponse,
+    prompt: string,
+    latencyMs: number,
+    privacyMaskedCount: number
+  ) => void;
   onClose: () => void;
 }
 
@@ -210,9 +221,11 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
   launchDirective,
   speechLanguage: _speechLanguage,
   eyesFreeMode = false,
+  contacts,
   onTriggerHaptic,
   onSpeakText,
   onSaveToMemory,
+  onOpenComputeResult,
   onClose,
 }) => {
   void _speechLanguage;
@@ -251,6 +264,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
   const [liveTranslation, setLiveTranslation] = useState<VisionAnalysisResponse | null>(null);
   const [visionResult, setVisionResult] = useState<VisionAnalysisResponse | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
+  const [isComputingMath, setIsComputingMath] = useState<boolean>(false);
   const [visionError, setVisionError] = useState<string>('');
   const [questionDraft, setQuestionDraft] = useState<string>(launchDirective.initialPrompt || '');
   const [copiedFlag, setCopiedFlag] = useState<boolean>(false);
@@ -854,6 +868,74 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
     document.body.removeChild(a);
   };
 
+  const handleReceiptAndMath = useCallback(async () => {
+    if (isComputingMath || isAnalyzing) return;
+
+    let targetFrames: VisionFrameInput[] = [];
+    if (activeCapture?.frames.length) {
+      targetFrames = activeCapture.frames.slice(0, 3);
+    } else if (videoRef.current && cameraReady) {
+      const captured = captureFrameFromVideoElement(
+        videoRef.current,
+        MAX_CAPTURE_WIDTH,
+        facingMode === 'user',
+        zoom
+      );
+      if (captured) {
+        targetFrames = [captured.frame];
+      }
+    }
+
+    if (targetFrames.length === 0) {
+      setVisionError('Capture or upload a receipt or document image first.');
+      return;
+    }
+
+    onTriggerHaptic(14);
+    setIsComputingMath(true);
+    setVisionError('');
+    const startedAt = performance.now();
+
+    const rawPrompt =
+      questionDraft.trim() ||
+      'Itemize all numbers or line items on this image, verify totals in Python, and compute an even split';
+    const { sanitizedText, maskedCount } = maskSensitiveText(rawPrompt);
+
+    try {
+      const resp = await fetch('/api/os/compute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: sanitizedText,
+          frames: targetFrames,
+          contacts,
+        }),
+      });
+      const data = (await resp.json()) as ComputeUtilityResponse & { error?: string };
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not compute receipt math right now.');
+      }
+      const hydrated = rehydrateObjectStrings(data);
+      const latencyMs = Math.round(performance.now() - startedAt);
+      onOpenComputeResult?.(hydrated, rawPrompt, latencyMs, maskedCount);
+    } catch (err: unknown) {
+      setVisionError(err instanceof Error ? err.message : 'Receipt math failed.');
+    } finally {
+      setIsComputingMath(false);
+    }
+  }, [
+    activeCapture,
+    cameraReady,
+    contacts,
+    facingMode,
+    isAnalyzing,
+    isComputingMath,
+    onOpenComputeResult,
+    onTriggerHaptic,
+    questionDraft,
+    zoom,
+  ]);
+
   return (
     <div
       data-mic-busy={isRecording || isListeningQuestion ? 'true' : undefined}
@@ -1002,7 +1084,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                   <button
                     key={id}
                     type="button"
-                    disabled={isAnalyzing || activeCapture.frames.length === 0}
+                    disabled={isAnalyzing || isComputingMath || activeCapture.frames.length === 0}
                     onClick={() => void runVisionRequest(id, activeCapture.frames)}
                     className={`inline-flex items-center gap-1.5 py-1 text-xs font-light transition disabled:opacity-35 ${
                       visionResult?.mode === id
@@ -1014,6 +1096,17 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                     <span>{label}</span>
                   </button>
                 ))}
+                {onOpenComputeResult && (
+                  <button
+                    type="button"
+                    disabled={isAnalyzing || isComputingMath || activeCapture.frames.length === 0}
+                    onClick={() => void handleReceiptAndMath()}
+                    className="inline-flex items-center gap-1.5 py-1 text-xs font-light text-sky-200/85 hover:text-white transition disabled:opacity-35"
+                  >
+                    <Calculator className="w-3.5 h-3.5" />
+                    <span>{isComputingMath ? 'Computing...' : 'Receipt & Math'}</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1067,10 +1160,18 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
             </div>
 
             {/* Loading / Error State */}
-            {isAnalyzing && (
+            {(isAnalyzing || isComputingMath) && (
               <div className="py-2 text-xs font-light text-white/60 flex items-center gap-2.5 animate-pulse">
-                <Sparkles className="w-4 h-4 text-sky-200/85" />
-                <span>Analyzing {activeCapture.kind === 'video' ? 'video keyframes' : 'captured scene'}...</span>
+                {isComputingMath ? (
+                  <Calculator className="w-4 h-4 text-sky-200/85" />
+                ) : (
+                  <Sparkles className="w-4 h-4 text-sky-200/85" />
+                )}
+                <span>
+                  {isComputingMath
+                    ? 'Verifying receipt items & math in Python...'
+                    : `Analyzing ${activeCapture.kind === 'video' ? 'video keyframes' : 'captured scene'}...`}
+                </span>
               </div>
             )}
 
@@ -1451,13 +1552,13 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
 
           {/* Bottom Mode Selector + Shutter Bar */}
           <div className="relative z-20 shrink-0 px-5 sm:px-6 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/90 via-black/65 to-transparent space-y-4 sm:space-y-5">
-            {/* 1-Tap Borderless Narrate Scene Aloud Accessibility Action */}
+            {/* 1-Tap Borderless Live Viewfinder Quick Actions */}
             {cameraReady && !isRecording && (
-              <div className="flex justify-center">
+              <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
                   onClick={handleNarrateSceneAloud}
-                  disabled={isAnalyzing}
+                  disabled={isAnalyzing || isComputingMath}
                   className={`inline-flex items-center gap-2 rounded-full transition disabled:opacity-45 ${
                     eyesFreeMode
                       ? 'px-5 py-2.5 bg-white/[0.16] hover:bg-white/[0.24] text-sm font-normal text-white'
@@ -1467,6 +1568,17 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                   <Volume2 className="w-4 h-4 text-sky-200" />
                   <span>{isAnalyzing ? 'Narrating scene...' : 'Narrate Scene Aloud'}</span>
                 </button>
+                {onOpenComputeResult && (
+                  <button
+                    type="button"
+                    onClick={() => void handleReceiptAndMath()}
+                    disabled={isAnalyzing || isComputingMath}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-[11px] font-light text-sky-100/90 hover:text-white transition disabled:opacity-45"
+                  >
+                    <Calculator className="w-3.5 h-3.5 text-sky-200" />
+                    <span>{isComputingMath ? 'Computing...' : 'Receipt & Math'}</span>
+                  </button>
+                )}
               </div>
             )}
 

@@ -35,6 +35,8 @@ export interface MediaCatalogItem {
   synopsis: string;
 }
 
+export type DaemonStatus = 'in_progress' | 'completed' | 'failed' | 'cancelled';
+
 export interface BackgroundTask {
   id: string;
   connectorId: string;
@@ -45,6 +47,11 @@ export interface BackgroundTask {
   surfaceType: SurfaceType;
   payload: Record<string, string | number | boolean>;
   startedAt: number;
+  daemonInteractionId?: string;
+  daemonStatus?: DaemonStatus;
+  daemonResultSummary?: string;
+  daemonSources?: GroundedSourceLink[];
+  daemonPrompt?: string;
 }
 
 export type TextScaleMode = 'compact' | 'standard' | 'large';
@@ -263,6 +270,8 @@ export type OSNavigationAction =
   | 'open_memory_vault'
   | 'open_live_interpreter'
   | 'open_telemetry'
+  | 'open_workspace'
+  | 'cancel_daemon'
   | 'switch_task';
 
 export interface OSNavigationDirective {
@@ -347,6 +356,115 @@ export interface KernelTelemetryEntry {
   privacyMaskedCount?: number;
 }
 
+export interface ComputePlotPoint {
+  label: string;
+  value: number;
+}
+
+export interface ComputeLineItem {
+  label: string;
+  amount: string;
+  assignee?: string;
+}
+
+export interface ComputeUtilityResponse {
+  title: string;
+  answer: string;
+  executedPython?: string;
+  executionOutput?: string;
+  lineItems?: ComputeLineItem[];
+  plotTitle?: string;
+  plotUnit?: string;
+  plotSeries?: ComputePlotPoint[];
+  suggestedServiceAction?: ServiceExecutionDirective;
+  sources?: GroundedSourceLink[];
+  model: string;
+}
+
+export interface WorkspaceEvent {
+  id: string;
+  title: string;
+  startIso: string;
+  endIso: string;
+  location?: string;
+  attendees?: string[];
+}
+
+export interface WorkspaceEmail {
+  id: string;
+  from: string;
+  to?: string;
+  subject: string;
+  snippet: string;
+  isDraft?: boolean;
+  timestamp: number;
+}
+
+export interface WorkspaceTaskItem {
+  id: string;
+  title: string;
+  dueLabel?: string;
+  completed: boolean;
+}
+
+export interface WorkspaceDocBrief {
+  id: string;
+  title: string;
+  summary: string;
+  updatedLabel: string;
+}
+
+export interface WorkspaceStateSnapshot {
+  mode: 'twin' | 'google_oauth';
+  connectedEmail?: string;
+  events: WorkspaceEvent[];
+  emails: WorkspaceEmail[];
+  tasks: WorkspaceTaskItem[];
+  docs: WorkspaceDocBrief[];
+}
+
+export interface WorkspaceMutationAction {
+  kind:
+    | 'reschedule_event'
+    | 'create_event'
+    | 'draft_email'
+    | 'send_email'
+    | 'add_task'
+    | 'complete_task';
+  summary: string;
+  targetId?: string;
+  title?: string;
+  startIso?: string;
+  endIso?: string;
+  recipient?: string;
+  subject?: string;
+  body?: string;
+  dueLabel?: string;
+}
+
+export interface WorkspaceOrchestrationResponse {
+  spokenSummary: string;
+  appliedMutations: WorkspaceMutationAction[];
+  updatedSnapshot: WorkspaceStateSnapshot;
+  model: string;
+}
+
+export interface DaemonStartResponse {
+  interactionId: string;
+  status: DaemonStatus;
+  immediateSummary?: string;
+  sources?: GroundedSourceLink[];
+  model: string;
+}
+
+export interface DaemonPollResponse {
+  id: string;
+  status: DaemonStatus;
+  summary?: string;
+  sources?: GroundedSourceLink[];
+  error?: string;
+}
+
 export interface OSInterpretationResult {
   intentType:
     | 'ephemeral_setting'
@@ -360,7 +478,10 @@ export interface OSInterpretationResult {
     | 'os_navigation'
     | 'macro_execution'
     | 'memory_vault'
-    | 'live_interpreter';
+    | 'live_interpreter'
+    | 'compute_utility'
+    | 'workspace_action'
+    | 'daemon_start';
   spokenReply: string;
   decisionRoute?: string;
   settingChange?: EphemeralSettingMutation;
@@ -375,6 +496,9 @@ export interface OSInterpretationResult {
   macroSteps?: MacroStep[];
   memoryAction?: MemoryActionDirective;
   liveInterpreter?: LiveInterpreterDirective;
+  computeResult?: ComputeUtilityResponse;
+  workspaceAction?: { utterance: string; openOverlay?: boolean };
+  daemonDirective?: { prompt: string; title?: string };
   interactionId?: string;
   ambientGradient?: string;
   decisionConfidence?: number;
