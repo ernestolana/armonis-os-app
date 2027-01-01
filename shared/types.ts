@@ -103,7 +103,8 @@ export interface OSInterpretationResult {
   categoryMutation?: CategoryMutation;
   targetAuthConnectorId?: string;
   interactionId?: string;
-  generatedWallpaperDataUrl?: string;
+  ambientGradient?: string;
+  decisionConfidence?: number;
 }
 
 export interface OSInterpretRequest {

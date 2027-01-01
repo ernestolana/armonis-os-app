@@ -8,5 +8,3 @@ runConfig:
 env:
   - variable: GEMINI_API_KEY
     secret: GEMINI_API_KEY
-  - variable: ENABLE_PAID_WALLPAPER_GEN
-    value: "false"

@@ -4,77 +4,153 @@ import cors from 'cors';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { interpretOSCommand, synthesizeBriefSpeech, transcribeAudioBase64 } from './geminiService.js';
+import {
+  FREE_TIER_MODELS,
+  extractHttpStatus,
+  interpretOSCommand,
+  synthesizeBriefSpeech,
+  transcribeAudioBase64,
+} from './geminiService.js';
 import type { OSInterpretRequest } from '../shared/types.js';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 8080;
 
+const MAX_UTTERANCE_CHARS = 1000;
+const MAX_TTS_CHARS = 400;
+const MAX_AUDIO_BASE64_CHARS = 6_000_000;
+const INTERACTION_ID_REGEX = /^[A-Za-z0-9._-]{1,160}$/;
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/ogg',
+]);
+
 app.use(cors());
 app.use(express.json({ limit: '8mb' }));
+
+function resolveErrorStatus(err: unknown): number {
+  const status = extractHttpStatus(err);
+  if (status === 429 || status === 503 || status === 400) {
+    return status;
+  }
+  return 500;
+}
 
 app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
     os: 'Armonía OS',
+    tier: 'free',
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.API_KEY),
-    paidWallpaperEnabled: process.env.ENABLE_PAID_WALLPAPER_GEN === 'true',
     models: {
-      primary: process.env.GEMINI_PRIMARY_MODEL || 'gemini-helium',
-      decision: process.env.GEMINI_DECISION_MODEL || 'gemini-decision-2',
-      transcribe: process.env.GEMINI_TRANSCRIBE_MODEL || 'gemini-transcribe-1',
-      tts: process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts',
+      decision: FREE_TIER_MODELS.decision,
+      primary: FREE_TIER_MODELS.primary,
+      escalation: FREE_TIER_MODELS.escalation,
+      transcribe: FREE_TIER_MODELS.transcribe,
+      tts: FREE_TIER_MODELS.tts,
     },
   });
 });
 
 app.post('/api/os/interpret', async (req, res) => {
   try {
-    const body = req.body as OSInterpretRequest;
+    const body = req.body as Partial<OSInterpretRequest> | undefined;
     if (!body?.utterance || typeof body.utterance !== 'string') {
       res.status(400).json({ error: 'Missing utterance string.' });
       return;
     }
-    const result = await interpretOSCommand(body);
+
+    const trimmedUtterance = body.utterance.trim();
+    if (!trimmedUtterance || trimmedUtterance.length > MAX_UTTERANCE_CHARS) {
+      res.status(400).json({ error: `Utterance must be between 1 and ${MAX_UTTERANCE_CHARS} characters.` });
+      return;
+    }
+
+    if (
+      !body.osContext ||
+      typeof body.osContext !== 'object' ||
+      !Array.isArray(body.osContext.categories) ||
+      !Array.isArray(body.osContext.connectors) ||
+      !Array.isArray(body.osContext.contacts) ||
+      !Array.isArray(body.osContext.activeTasks) ||
+      !Array.isArray(body.osContext.mediaCatalog)
+    ) {
+      res.status(400).json({ error: 'Invalid or incomplete osContext payload.' });
+      return;
+    }
+
+    const safePreviousId =
+      typeof body.previousInteractionId === 'string' && INTERACTION_ID_REGEX.test(body.previousInteractionId)
+        ? body.previousInteractionId
+        : undefined;
+
+    const result = await interpretOSCommand({
+      utterance: trimmedUtterance,
+      previousInteractionId: safePreviousId,
+      osContext: body.osContext,
+    });
     res.json(result);
   } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
     const message = err instanceof Error ? err.message : 'Unexpected Gemini API error';
     console.error('[/api/os/interpret] Error:', message);
-    res.status(500).json({ error: message });
+    res.status(status).json({
+      error: status === 429 ? 'Gemini free-tier rate limit reached. Please retry in a moment.' : message,
+    });
   }
 });
 
 app.post('/api/os/transcribe', async (req, res) => {
   try {
-    const { audioBase64, mimeType } = req.body as { audioBase64?: string; mimeType?: string };
-    if (!audioBase64) {
+    const { audioBase64, mimeType } = (req.body || {}) as { audioBase64?: unknown; mimeType?: unknown };
+    if (typeof audioBase64 !== 'string' || audioBase64.length === 0) {
       res.status(400).json({ error: 'Missing audioBase64 payload.' });
       return;
     }
-    const transcript = await transcribeAudioBase64(audioBase64, mimeType);
+    if (audioBase64.length > MAX_AUDIO_BASE64_CHARS) {
+      res.status(400).json({ error: 'Audio recording exceeds maximum supported size.' });
+      return;
+    }
+
+    const rawMime = typeof mimeType === 'string' ? mimeType.split(';')[0].trim().toLowerCase() : 'audio/webm';
+    const safeMime = ALLOWED_AUDIO_MIMES.has(rawMime) ? rawMime : 'audio/webm';
+
+    const transcript = await transcribeAudioBase64(audioBase64, safeMime);
     res.json({ transcript });
   } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
     const message = err instanceof Error ? err.message : 'Transcription failed';
-    res.status(500).json({ error: message });
+    console.error('[/api/os/transcribe] Error:', message);
+    res.status(status).json({ error: message });
   }
 });
 
 app.post('/api/os/tts', async (req, res) => {
   try {
-    const { text } = req.body as { text?: string };
-    if (!text) {
+    const { text } = (req.body || {}) as { text?: unknown };
+    if (typeof text !== 'string' || !text.trim()) {
       res.json({});
+      return;
+    }
+    if (text.length > MAX_TTS_CHARS) {
+      res.status(400).json({ error: `TTS text exceeds ${MAX_TTS_CHARS} characters.` });
       return;
     }
     const speech = await synthesizeBriefSpeech(text);
     res.json(speech);
   } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
     const message = err instanceof Error ? err.message : 'TTS failed';
-    res.status(500).json({ error: message });
+    console.error('[/api/os/tts] Error:', message);
+    res.status(status).json({ error: message });
   }
 });
 
-// Serve compiled Vite SPA in production (Cloud Run / Firebase App Hosting)
+// Serve compiled Vite SPA in production (Cloud Run / Firebase App Hosting on port 8080)
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const clientDist = path.resolve(__dirname, '../../dist');

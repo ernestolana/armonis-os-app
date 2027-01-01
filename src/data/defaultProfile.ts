@@ -36,7 +36,7 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
     id: 'watch',
     verb: 'Watch',
     samplePrompts: [
-      'I want to watch The Smurfs movie',
+      'I want to watch Blue Forest Tales',
       'Watch Cosmos Odyssey',
     ],
   },
@@ -150,7 +150,7 @@ export const DEFAULT_MEDIA_CATALOG: MediaCatalogItem[] = [
   {
     id: 'm-forest-folk',
     title: 'Blue Forest Tales (Open Animated Feature)',
-    aliases: ['the smurfs movie', 'smurfs', 'animated movie', 'blue forest'],
+    aliases: ['blue forest tales', 'big buck bunny', 'animated movie', 'blue forest'],
     availableOn: ['cinestream', 'auravideo'],
     streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
     durationLabel: '9 min • CC-BY Open Cinema Stream',

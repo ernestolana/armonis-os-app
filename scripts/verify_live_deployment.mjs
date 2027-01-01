@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Armonía OS: Automated Live Working App URL Verification Script
+ * Armonía OS: Automated 6-Point Competition Compliance & Live URL Verification Script
  * Usage:
- *   npm run verify:live -- https://your-deployed-url.ai.studio
- *   node scripts/verify_live_deployment.mjs https://armonia-os-xxxxx.run.app
+ *   npm run verify:live -- https://your-deployed-url.run.app
+ *   node scripts/verify_live_deployment.mjs https://your-deployed-url.run.app
  */
 
 const rawUrl = process.argv[2] || process.env.LIVE_APP_URL;
@@ -17,15 +17,17 @@ const baseUrl = rawUrl.replace(/\/+$/, '');
 const sampleContext = {
   volume: 70,
   brightness: 95,
-  backgroundColor: '#090d16',
+  backgroundColor: '#0b0e18',
   dnd: false,
   homeAddress: 'Av. Cevallos & Mera, Ambato, Ecuador',
   categories: [
-    { id: 'move', verb: 'Move', subtitle: 'Navigation & rides', accentHex: '#34d399', samplePrompts: [] },
-    { id: 'connect', verb: 'Connect', subtitle: 'People & messages', accentHex: '#38bdf8', samplePrompts: [] },
+    { id: 'move', verb: 'Move', samplePrompts: ['I want to go home'] },
+    { id: 'connect', verb: 'Connect', samplePrompts: [] },
+    { id: 'do', verb: 'Do', samplePrompts: ['Volume to 50%'] },
   ],
   connectors: [
     { id: 'google-maps', name: 'Google Maps', verbId: 'move', connected: true, isPreferred: true, description: 'Navigation' },
+    { id: 'routeflow', name: 'RouteFlow Live', verbId: 'move', connected: true, description: 'Traffic routing' },
     { id: 'veloride', name: 'VeloRide', verbId: 'move', connected: true, description: 'Ride-hailing' },
     { id: 'pulsechat', name: 'PulseChat', verbId: 'connect', connected: true, isPreferred: true, description: 'Messaging' },
   ],
@@ -39,13 +41,13 @@ const sampleContext = {
 async function runChecks() {
   console.log(`Auditing live Armonía OS deployment at: ${baseUrl}\n`);
 
-  // Check 1: Public HTML reachability (zero login wall)
+  // Check 1: Public HTML reachability (zero login wall / zero paywall)
   const htmlRes = await fetch(`${baseUrl}/`, { redirect: 'manual' });
   if (htmlRes.status !== 200) {
     throw new Error(`Check 1 FAILED: Root URL returned HTTP ${htmlRes.status} (expected 200 with zero login redirect).`);
   }
   const htmlText = await htmlRes.text();
-  console.log('[PASS] 1/5 Root HTML reachable publicly with HTTP 200 and zero login redirect.');
+  console.log('[PASS] 1/6 Root HTML reachable publicly with HTTP 200 and zero login redirect.');
 
   // Check 2: Scan HTML & linked JS assets for exposed AIza keys
   if (/AIza[0-9A-Za-z\-_]{20,}/.test(htmlText)) {
@@ -59,9 +61,9 @@ async function runChecks() {
       throw new Error(`Check 2 FAILED: Exposed AIza key found in client bundle ${match[1]}!`);
     }
   }
-  console.log(`[PASS] 2/5 Scanned root HTML and ${scriptMatches.length} client JS bundle(s): 0 exposed API keys.`);
+  console.log(`[PASS] 2/6 Scanned root HTML and ${scriptMatches.length} client JS bundle(s): 0 exposed API keys.`);
 
-  // Check 3: /api/health server readiness & server-side GEMINI_API_KEY confirmation
+  // Check 3: /api/health Free-Tier model configuration & server-side GEMINI_API_KEY check
   const healthRes = await fetch(`${baseUrl}/api/health`);
   if (!healthRes.ok) {
     throw new Error(`Check 3 FAILED: /api/health returned HTTP ${healthRes.status}.`);
@@ -70,9 +72,14 @@ async function runChecks() {
   if (!health.geminiConfigured) {
     throw new Error('Check 3 FAILED: /api/health reports geminiConfigured=false. Set GEMINI_API_KEY on the server.');
   }
-  console.log(`[PASS] 3/5 /api/health online (primary=${health.models?.primary}, decision=${health.models?.decision}).`);
+  if (health.tier !== 'free') {
+    throw new Error(`Check 3 FAILED: Expected tier="free", got "${health.tier}".`);
+  }
+  console.log(
+    `[PASS] 3/6 /api/health online (tier=${health.tier}, decision=${health.models?.decision}, primary=${health.models?.primary}, transcribe=${health.models?.transcribe}, tts=${health.models?.tts}).`
+  );
 
-  // Check 4: Live runtime Gemini test — Ephemeral setting ("Volume to 50%")
+  // Check 4: Live Gemini Decision 2 runtime pre-routing test ("Volume to 50%")
   const setRes = await fetch(`${baseUrl}/api/os/interpret`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -83,26 +90,75 @@ async function runChecks() {
     throw new Error(`Check 4 FAILED: /api/os/interpret returned HTTP ${setRes.status}: ${errText}`);
   }
   const setJson = await setRes.json();
-  console.log(`[PASS] 4/5 Runtime Gemini setting test succeeded (intentType=${setJson.intentType}, route=${setJson.decisionRoute}).`);
+  if (!String(setJson.decisionRoute || '').includes('gemini-decision-2')) {
+    throw new Error(
+      `Check 4 FAILED: Expected runtime gemini-decision-2 pre-routing, got decisionRoute="${setJson.decisionRoute}".`
+    );
+  }
+  console.log(
+    `[PASS] 4/6 Live Gemini Decision 2 routing succeeded (intentType=${setJson.intentType}, route=${setJson.decisionRoute}, confidence=${setJson.decisionConfidence?.toFixed?.(2) ?? 'n/a'}).`
+  );
 
-  // Check 5: Live runtime Gemini test — Multi-modal ambiguity ("Armonía, I want to go home")
-  const navRes = await fetch(`${baseUrl}/api/os/interpret`, {
+  // Check 5: Live Stateful Interactions API two-turn chaining test
+  const turn1Res = await fetch(`${baseUrl}/api/os/interpret`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      utterance: 'Armonía, I want to go home',
-      previousInteractionId: setJson.interactionId,
+      utterance: 'I want to go home',
       osContext: sampleContext,
     }),
   });
-  if (!navRes.ok) {
-    const errText = await navRes.text();
-    throw new Error(`Check 5 FAILED: /api/os/interpret returned HTTP ${navRes.status}: ${errText}`);
+  if (!turn1Res.ok) {
+    const errText = await turn1Res.text();
+    throw new Error(`Check 5 (Turn 1) FAILED: HTTP ${turn1Res.status}: ${errText}`);
   }
-  const navJson = await navRes.json();
-  console.log(`[PASS] 5/5 Runtime Gemini Interactions API chaining succeeded (intentType=${navJson.intentType}, interactionId=${Boolean(navJson.interactionId)}).`);
+  const turn1Json = await turn1Res.json();
+  if (!turn1Json.interactionId) {
+    throw new Error('Check 5 (Turn 1) FAILED: Missing interactionId from Interactions API (store: true required).');
+  }
 
-  console.log('\nALL 5 STAGE-ONE HACKATHON LIVE URL CHECKS PASSED.');
+  const turn2Res = await fetch(`${baseUrl}/api/os/interpret`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      utterance: 'Actually make it a ride instead',
+      previousInteractionId: turn1Json.interactionId,
+      osContext: sampleContext,
+    }),
+  });
+  if (!turn2Res.ok) {
+    const errText = await turn2Res.text();
+    throw new Error(`Check 5 (Turn 2) FAILED: HTTP ${turn2Res.status}: ${errText}`);
+  }
+  const turn2Json = await turn2Res.json();
+  if (!turn2Json.interactionId) {
+    throw new Error('Check 5 (Turn 2) FAILED: Missing chained interactionId on follow-up turn.');
+  }
+  console.log(
+    `[PASS] 5/6 Stateful Interactions API chaining succeeded (turn1=${turn1Json.intentType} -> turn2=${turn2Json.intentType}, route=${turn2Json.decisionRoute}).`
+  );
+
+  // Check 6: Live Gemini 3.8 Flash-Lite TTS check (v1beta unary WAV)
+  const ttsRes = await fetch(`${baseUrl}/api/os/tts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: 'Armonía is ready.' }),
+  });
+  if (!ttsRes.ok) {
+    const errText = await ttsRes.text();
+    throw new Error(`Check 6 FAILED: /api/os/tts returned HTTP ${ttsRes.status}: ${errText}`);
+  }
+  const ttsJson = await ttsRes.json();
+  if (!ttsJson.audioBase64) {
+    throw new Error('Check 6 FAILED: /api/os/tts returned empty audioBase64.');
+  }
+  console.log(
+    `[PASS] 6/6 Live Gemini 3.8 Flash-Lite TTS succeeded (mimeType=${ttsJson.mimeType}, bytes=${Math.round(
+      (ttsJson.audioBase64.length * 3) / 4
+    )}).`
+  );
+
+  console.log('\nALL 6 STAGE-ONE HACKATHON COMPLIANCE CHECKS PASSED.');
 }
 
 runChecks().catch((err) => {

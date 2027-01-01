@@ -41,6 +41,32 @@ const KEYBOARD_ROWS = [
 
 const AMBIENT_SWATCHES = ['#0b0e18', '#0d2238', '#0d2621', '#1a142e', '#2e1616', '#261f12'];
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const SAFE_GRADIENT_RE = /^(radial|linear)-gradient\([0-9a-zA-Z#%,.\s-]+\)$/;
+const TRUSTED_MEDIA_HOSTS = new Set(['commondatastorage.googleapis.com']);
+
+function sanitizeHexColor(value?: string, fallback = '#0b0e18'): string {
+  return value && HEX_COLOR_RE.test(value.trim()) ? value.trim() : fallback;
+}
+
+function sanitizeAmbientGradient(value?: string): string | null {
+  return value && SAFE_GRADIENT_RE.test(value.trim()) ? value.trim() : null;
+}
+
+function sanitizeMediaStreamUrl(value?: string): string {
+  const fallback = DEFAULT_MEDIA_CATALOG[0].streamUrl;
+  if (!value) return fallback;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'https:' && TRUSTED_MEDIA_HOSTS.has(parsed.hostname)) {
+      return parsed.toString();
+    }
+  } catch {
+    // Invalid URL; fall back safely
+  }
+  return fallback;
+}
+
 /**
  * Isolated memoized Clock + Date component so the 1-second timer tick
  * never triggers re-renders of App or the voice/audio hooks.
@@ -113,7 +139,7 @@ export default function App() {
   const [volume, setVolume] = useState(70);
   const [brightness, setBrightness] = useState(95);
   const [backgroundColor, setBackgroundColor] = useState('#0b0e18');
-  const [wallpaperDataUrl, setWallpaperDataUrl] = useState<string | null>(null);
+  const [ambientGradient, setAmbientGradient] = useState<string | null>(null);
   const [dnd, setDnd] = useState(false);
 
   // Verbs, Connectors, and Background Tasks
@@ -177,7 +203,7 @@ export default function App() {
           recipientName: action.recipientName || '',
           messageBody: action.messageBody || '',
           mediaTitle: action.mediaTitle || DEFAULT_MEDIA_CATALOG[0].title,
-          mediaStreamUrl: action.mediaStreamUrl || DEFAULT_MEDIA_CATALOG[0].streamUrl,
+          mediaStreamUrl: sanitizeMediaStreamUrl(action.mediaStreamUrl),
         },
         startedAt: Date.now(),
       };
@@ -238,9 +264,9 @@ export default function App() {
     (rawQuery: string): BackgroundTask | undefined => {
       const q = rawQuery.toLowerCase().trim();
       if (!q) return backgroundTasks[0];
-      const wantsRide = /\b(ride|uber|veloride|car|driver)\b/.test(q);
-      const wantsMap = /\b(map|waze|route|nav|navigation)\b/.test(q);
-      const wantsVideo = /\b(movie|video|film|stream|smurf|cinema)\b/.test(q);
+      const wantsRide = /\b(ride|veloride|car|driver)\b/.test(q);
+      const wantsMap = /\b(map|routeflow|route|nav|navigation)\b/.test(q);
+      const wantsVideo = /\b(movie|video|film|stream|cinema|bunny|forest|sintel)\b/.test(q);
 
       if (wantsRide) {
         return backgroundTasks.find((t) => t.surfaceType === 'ride');
@@ -283,15 +309,15 @@ export default function App() {
           setBrightness(Math.min(100, Math.max(20, Math.round(numericValue))));
           triggerEphemeralHUD('brightness');
         } else if (setting === 'background_color' && stringValue) {
-          setWallpaperDataUrl(null);
-          setBackgroundColor(stringValue);
+          setBackgroundColor(sanitizeHexColor(stringValue, backgroundColor));
+          setAmbientGradient(sanitizeAmbientGradient(res.ambientGradient));
           triggerEphemeralHUD('background_color');
         } else if (setting === 'wallpaper_prompt') {
-          if (res.generatedWallpaperDataUrl) {
-            setWallpaperDataUrl(res.generatedWallpaperDataUrl);
-          } else {
-            setBackgroundColor('#0d2238');
-          }
+          setBackgroundColor(sanitizeHexColor(stringValue, '#0d2238'));
+          setAmbientGradient(
+            sanitizeAmbientGradient(res.ambientGradient) ||
+              'radial-gradient(circle at 25% 20%, #193b5c 0%, #0d2238 52%, #0b0e18 100%)'
+          );
           triggerEphemeralHUD('background_color');
         } else if (setting === 'dnd') {
           setDnd((prev) => !prev);
@@ -371,7 +397,7 @@ export default function App() {
 
       setOverlay('none');
     },
-    [connectors, findMatchingBackgroundTask, speakBrief, spawnOrUpdateTask, triggerEphemeralHUD]
+    [backgroundColor, connectors, findMatchingBackgroundTask, speakBrief, spawnOrUpdateTask, triggerEphemeralHUD]
   );
 
   const executePrompt = useCallback(
@@ -528,7 +554,7 @@ export default function App() {
     <div
       style={{
         backgroundColor,
-        backgroundImage: wallpaperDataUrl ? `url(${wallpaperDataUrl})` : 'none',
+        backgroundImage: ambientGradient || 'none',
         backgroundSize: 'cover',
         backgroundPosition: 'center',
         filter: `brightness(${brightness}%)`,
@@ -588,7 +614,7 @@ export default function App() {
                       key={hex}
                       type="button"
                       onClick={() => {
-                        setWallpaperDataUrl(null);
+                        setAmbientGradient(null);
                         setBackgroundColor(hex);
                         triggerEphemeralHUD('background_color');
                       }}
@@ -767,7 +793,7 @@ export default function App() {
                       'Volume to 50%',
                       'I want to go home',
                       "Tell my girlfriend I'm coming in 30 minutes",
-                      'I want to watch The Smurfs movie',
+                      'I want to watch Blue Forest Tales',
                     ].map((suggestion) => (
                       <button
                         key={suggestion}
@@ -1068,7 +1094,7 @@ export default function App() {
               >
                 <video
                   ref={videoRef}
-                  src={String(activeForegroundTask.payload.mediaStreamUrl || DEFAULT_MEDIA_CATALOG[0].streamUrl)}
+                  src={sanitizeMediaStreamUrl(String(activeForegroundTask.payload.mediaStreamUrl || ''))}
                   playsInline
                   preload="auto"
                   onLoadedMetadata={(e) => {

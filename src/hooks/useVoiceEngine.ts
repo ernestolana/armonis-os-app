@@ -114,7 +114,7 @@ export function useVoiceEngine(options: {
   }, [clearTimers, releaseMediaStream, releaseSpeechRecognition]);
 
   /**
-   * Fallback Audio Recorder -> Server-side Gemini Transcribe 1 (/api/os/transcribe)
+   * Fallback Audio Recorder -> Server-side Gemini 3.5 Transcribe (/api/os/transcribe)
    * Used only when browser Web Speech API is unavailable or blocked by a browser network service error.
    * Routes zero audio to speakers/headphones so headphone drivers never click or feedback.
    */
@@ -298,7 +298,7 @@ export function useVoiceEngine(options: {
         return;
       }
 
-      // Browser blocked Web Speech cloud service (e.g. Brave/Chromium/iframe), try MediaRecorder -> Gemini Transcribe 1
+      // Browser blocked Web Speech cloud service (e.g. Brave/Chromium/iframe), try MediaRecorder -> Gemini 3.5 Transcribe
       if (ev.error === 'network' || ev.error === 'service-not-allowed') {
         releaseSpeechRecognition();
         void startRecorderFallback();
@@ -369,6 +369,34 @@ export function useVoiceEngine(options: {
         await new Promise((resolve) => setTimeout(resolve, 240 - elapsedSinceMicRelease));
       }
 
+      // Primary: server-side Gemini 3.8 Flash-Lite TTS (unary WAV) with fast timeout,
+      // falling back cleanly to browser Web Speech if unavailable or autoplay-blocked.
+      try {
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 3800);
+        try {
+          const res = await fetch('/api/os/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({ text }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
+            if (data.audioBase64) {
+              const audio = new Audio(`data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`);
+              audio.volume = Math.min(1, Math.max(0, volume / 100));
+              await audio.play();
+              return;
+            }
+          }
+        } finally {
+          window.clearTimeout(timeoutId);
+        }
+      } catch {
+        // Fall through to local browser speech synthesis
+      }
+
       if ('speechSynthesis' in window) {
         try {
           window.speechSynthesis.cancel();
@@ -376,28 +404,9 @@ export function useVoiceEngine(options: {
           utter.volume = Math.min(1, Math.max(0, volume / 100));
           utter.rate = 1.02;
           window.speechSynthesis.speak(utter);
-          return;
         } catch {
-          // Fall through to server TTS
+          // Ignore browser TTS error silently
         }
-      }
-
-      try {
-        const res = await fetch('/api/os/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
-          if (data.audioBase64) {
-            const audio = new Audio(`data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`);
-            audio.volume = Math.min(1, Math.max(0, volume / 100));
-            await audio.play();
-          }
-        }
-      } catch {
-        // Ignore TTS failure silently
       }
     },
     [volume]
