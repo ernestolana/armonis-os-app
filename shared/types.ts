@@ -258,6 +258,22 @@ export interface VisionAnalysisResponse {
   model: string;
 }
 
+export type LiveCoPilotSource = 'camera' | 'screen';
+export type LiveCoPilotMode = 'duplex' | 'multimodal_live';
+
+export interface LiveCoPilotTokenResponse {
+  token: string;
+  expiresAt: string;
+  activeStreamModel: string;
+  duplexModel: string;
+  preferredMode: LiveCoPilotMode;
+  systemInstructionPresets: {
+    camera: string;
+    screen: string;
+    accessibility: string;
+  };
+}
+
 export type OSNavigationAction =
   | 'exit_current'
   | 'minimize_to_background'
@@ -269,6 +285,7 @@ export type OSNavigationAction =
   | 'open_keyboard'
   | 'open_memory_vault'
   | 'open_live_interpreter'
+  | 'open_live_copilot'
   | 'open_telemetry'
   | 'open_workspace'
   | 'cancel_daemon'
@@ -277,6 +294,7 @@ export type OSNavigationAction =
 export interface OSNavigationDirective {
   action: OSNavigationAction;
   targetQuery?: string;
+  preferredSource?: LiveCoPilotSource;
 }
 
 export interface MacroStep {

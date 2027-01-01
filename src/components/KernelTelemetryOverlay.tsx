@@ -17,7 +17,8 @@ const FREE_TIER_STACK = [
   { id: 'gemini-transcribe-1', role: 'Speech Transcription (v1beta)' },
   { id: 'gemini-3.8-flash-lite-tts', role: 'Brief Voice Synthesis (v1beta)' },
   { id: 'gemini-embedding-2', role: 'Semantic Settings & Memory Recall' },
-  { id: 'gemini-live-1', role: 'Ephemeral-Token Live Voice' },
+  { id: 'gemini-live-1', role: 'Ephemeral-Token Live Voice & Vision' },
+  { id: 'gemini-live-duplex-1', role: 'Live Visual Co-Pilot Duplex' },
 ];
 
 export const KernelTelemetryOverlay: React.FC<KernelTelemetryOverlayProps> = ({
@@ -114,10 +115,10 @@ export const KernelTelemetryOverlay: React.FC<KernelTelemetryOverlayProps> = ({
           </div>
         </div>
 
-        {/* 7-Model Free-Tier Status Strip */}
+        {/* 8-Model Free-Tier Status Strip */}
         <section className="space-y-2.5">
           <div className="text-[11px] font-light uppercase tracking-widest text-white/40">
-            7-Model Free-Tier Stack
+            8-Model Free-Tier Stack
           </div>
           <div className="space-y-2">
             {FREE_TIER_STACK.map((m) => (

@@ -11,6 +11,8 @@ import type {
   DaemonStatus,
   GroundedPlaceResult,
   GroundedSourceLink,
+  LiveCoPilotMode,
+  LiveCoPilotTokenResponse,
   MacroStep,
   MemoryQueryRequest,
   MemoryQueryResponse,
@@ -54,6 +56,7 @@ export const FREE_TIER_MODELS = {
   tts: resolveSafeModel(process.env.GEMINI_TTS_MODEL, 'gemini-3.8-flash-lite-tts'),
   embedding: resolveSafeModel(process.env.GEMINI_EMBEDDING_MODEL, 'gemini-embedding-2'),
   live: resolveSafeModel(process.env.GEMINI_LIVE_MODEL, 'gemini-live-1'),
+  liveDuplex: resolveSafeModel(process.env.GEMINI_LIVE_DUPLEX_MODEL, 'gemini-live-duplex-1'),
 } as const;
 
 const COMMON_HTTP_OPTIONS = {
@@ -2196,6 +2199,30 @@ function tryExtractOSNavigationCommand(
     return wrap({ action: 'cancel_daemon' });
   }
 
+  // 10D. Launch See-and-Speak Live Visual Co-Pilot (Camera Lens or Screen Co-Worker)
+  const isScreenCoPilot =
+    /\b(share\s+(?:my\s+)?screen|screen\s+co-?worker|screen\s+co-?pilot|look\s+at\s+my\s+screen|see\s+my\s+screen|coach\s+me\s+(?:on|through)\s+(?:my\s+)?screen)\b/.test(
+      lower
+    );
+  const isCameraCoPilot =
+    /\b((?:start|open|launch|enable)\s+(?:(?:the|my)\s+)?(?:live\s+)?(?:visual|camera)\s+co-?pilot|live\s+co-?pilot|visual\s+co-?pilot|see\s+what\s+i\s+see|coach\s+me\s+through\s+(?:my\s+)?camera|hands-?free\s+(?:visual|camera)\s+(?:coach|guide|co-?pilot)|look\s+through\s+my\s+camera)\b/.test(
+      lower
+    );
+  if (isScreenCoPilot || isCameraCoPilot) {
+    return {
+      intentType: 'os_navigation',
+      spokenReply: isScreenCoPilot
+        ? 'Opening Live Visual Co-Pilot in Screen Co-Worker mode.'
+        : 'Opening Live Visual Co-Pilot on Camera Lens.',
+      decisionRoute: 'os_navigation',
+      decisionConfidence: decision?.confidence ?? 0.99,
+      osNavigation: {
+        action: 'open_live_copilot',
+        preferredSource: isScreenCoPilot ? 'screen' : 'camera',
+      },
+    };
+  }
+
   // 11. Switch between active running tasks ("switch to map", "next task", "resume video")
   const switchMatch = lower.match(
     /^(?:please\s+)?(?:switch\s+to|go\s+to|resume|return\s+to|back\s+to)\s+(?:the\s+|my\s+)?(map|maps|navigation|ride|veloride|video|movie|stream|message|messages)$/
@@ -2837,6 +2864,70 @@ export async function mintLiveEphemeralToken(): Promise<{ token: string; model: 
   return {
     token: token.name,
     model: FREE_TIER_MODELS.live,
+  };
+}
+
+/**
+ * Mints a single-use, short-lived server-side v1beta Ephemeral Token for See-and-Speak
+ * Live Visual Co-Pilot (1-FPS JPEG camera/screen stream + 16 kHz duplex voice on gemini-live-1,
+ * alongside the registered gemini-live-duplex-1 capability metadata). Never exposes GEMINI_API_KEY.
+ */
+export async function mintLiveCoPilotSession(
+  preferredMode: LiveCoPilotMode = 'multimodal_live'
+): Promise<LiveCoPilotTokenResponse> {
+  const v1betaClient = getAudioClient();
+  const authTokensApi = (
+    v1betaClient as unknown as {
+      authTokens?: {
+        create: (opts: Record<string, unknown>) => Promise<{ name?: string }>;
+      };
+    }
+  ).authTokens;
+
+  if (!authTokensApi || typeof authTokensApi.create !== 'function') {
+    throw new Error('Gemini Live Co-Pilot ephemeral token API is unavailable in this SDK version.');
+  }
+
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  const newSessionExpireTime = new Date(Date.now() + 90 * 1000).toISOString();
+
+  const token = await withTimeout(
+    authTokensApi.create({
+      config: {
+        uses: 1,
+        expireTime: expiresAt,
+        newSessionExpireTime,
+        liveConnectConstraints: {
+          model: FREE_TIER_MODELS.live,
+          config: {
+            sessionResumption: {},
+            responseModalities: ['AUDIO'],
+          },
+        },
+      },
+    }),
+    8000,
+    'Gemini Live Visual Co-Pilot Ephemeral Token'
+  );
+
+  if (!token?.name) {
+    throw new Error('Failed to mint Gemini Live Co-Pilot ephemeral token.');
+  }
+
+  return {
+    token: token.name,
+    expiresAt,
+    activeStreamModel: FREE_TIER_MODELS.live,
+    duplexModel: FREE_TIER_MODELS.liveDuplex,
+    preferredMode,
+    systemInstructionPresets: {
+      camera:
+        'You are Armonía OS Live Visual Co-Pilot viewing a 1-FPS live camera stream while speaking with the user. Give calm, direct, step-by-step hands-free coaching in 1-2 short spoken sentences. Point out exact physical landmarks, labels, wiring, buttons, ingredients, or homework steps you actually see. Stop immediately when interrupted.',
+      screen:
+        'You are Armonía OS Screen Co-Worker viewing a 1-FPS live desktop screen share while speaking with the user. Give concise, actionable spoken guidance in 1-2 short sentences about the UI, document, chart, or code visible on screen. Reference exact buttons, lines, or values you observe without rambling.',
+      accessibility:
+        'You are Armonía OS low-vision Live Visual Co-Pilot viewing a 1-FPS live camera stream. Briefly describe obstacles, doorways, steps, signage, labels, and spatial orientation in 1-2 calm, precise spoken sentences so the user can navigate safely hands-free.',
+    },
   };
 }
 

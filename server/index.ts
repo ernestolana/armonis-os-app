@@ -11,6 +11,7 @@ import {
   evaluateProactiveRoutine,
   extractHttpStatus,
   interpretOSCommand,
+  mintLiveCoPilotSession,
   mintLiveEphemeralToken,
   pollCloudDaemon,
   queryMemoryVault,
@@ -23,6 +24,7 @@ import {
 import { orchestrateWorkspaceIntent } from './workspaceService.js';
 import type {
   ContactAffinity,
+  LiveCoPilotMode,
   MemoryVaultItem,
   OSInterpretRequest,
   VisionAnalysisMode,
@@ -82,6 +84,7 @@ app.get('/api/health', (_req, res) => {
       tts: FREE_TIER_MODELS.tts,
       embedding: FREE_TIER_MODELS.embedding,
       live: FREE_TIER_MODELS.live,
+      liveDuplex: FREE_TIER_MODELS.liveDuplex,
     },
     groundingTools: ['google_search', 'google_maps', 'url_context', 'code_execution'],
     mapsPlatformEmbed: Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY),
@@ -311,6 +314,22 @@ app.post('/api/os/live-token', async (_req, res) => {
     const status = resolveErrorStatus(err);
     const message = err instanceof Error ? err.message : 'Unable to mint Gemini Live ephemeral token';
     console.error('[/api/os/live-token] Error:', message);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/os/live-copilot-token', async (req, res) => {
+  try {
+    const body = (req.body || {}) as { preferredMode?: unknown };
+    const preferredMode: LiveCoPilotMode =
+      body.preferredMode === 'duplex' ? 'duplex' : 'multimodal_live';
+    const result = await mintLiveCoPilotSession(preferredMode);
+    res.json(result);
+  } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
+    const message =
+      err instanceof Error ? err.message : 'Unable to mint Gemini Live Co-Pilot ephemeral token';
+    console.error('[/api/os/live-copilot-token] Error:', message);
     res.status(status).json({ error: message });
   }
 });

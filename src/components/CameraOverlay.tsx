@@ -52,6 +52,7 @@ interface CameraOverlayProps {
     latencyMs: number,
     privacyMaskedCount: number
   ) => void;
+  onLaunchLiveCoPilot?: (source?: 'camera' | 'screen') => void;
   onClose: () => void;
 }
 
@@ -226,6 +227,7 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
   onSpeakText,
   onSaveToMemory,
   onOpenComputeResult,
+  onLaunchLiveCoPilot,
   onClose,
 }) => {
   void _speechLanguage;
@@ -1553,22 +1555,24 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
           {/* Bottom Mode Selector + Shutter Bar */}
           <div className="relative z-20 shrink-0 px-5 sm:px-6 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/90 via-black/65 to-transparent space-y-4 sm:space-y-5">
             {/* 1-Tap Borderless Live Viewfinder Quick Actions */}
-            {cameraReady && !isRecording && (
+            {!isRecording && (cameraReady || onLaunchLiveCoPilot) && (
               <div className="flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleNarrateSceneAloud}
-                  disabled={isAnalyzing || isComputingMath}
-                  className={`inline-flex items-center gap-2 rounded-full transition disabled:opacity-45 ${
-                    eyesFreeMode
-                      ? 'px-5 py-2.5 bg-white/[0.16] hover:bg-white/[0.24] text-sm font-normal text-white'
-                      : 'px-3.5 py-1.5 bg-white/[0.06] hover:bg-white/[0.12] text-[11px] font-light text-white/80 hover:text-white'
-                  }`}
-                >
-                  <Volume2 className="w-4 h-4 text-sky-200" />
-                  <span>{isAnalyzing ? 'Narrating scene...' : 'Narrate Scene Aloud'}</span>
-                </button>
-                {onOpenComputeResult && (
+                {cameraReady && (
+                  <button
+                    type="button"
+                    onClick={handleNarrateSceneAloud}
+                    disabled={isAnalyzing || isComputingMath}
+                    className={`inline-flex items-center gap-2 rounded-full transition disabled:opacity-45 ${
+                      eyesFreeMode
+                        ? 'px-5 py-2.5 bg-white/[0.16] hover:bg-white/[0.24] text-sm font-normal text-white'
+                        : 'px-3.5 py-1.5 bg-white/[0.06] hover:bg-white/[0.12] text-[11px] font-light text-white/80 hover:text-white'
+                    }`}
+                  >
+                    <Volume2 className="w-4 h-4 text-sky-200" />
+                    <span>{isAnalyzing ? 'Narrating scene...' : 'Narrate Scene Aloud'}</span>
+                  </button>
+                )}
+                {cameraReady && onOpenComputeResult && (
                   <button
                     type="button"
                     onClick={() => void handleReceiptAndMath()}
@@ -1577,6 +1581,20 @@ export const CameraOverlay: React.FC<CameraOverlayProps> = ({
                   >
                     <Calculator className="w-3.5 h-3.5 text-sky-200" />
                     <span>{isComputingMath ? 'Computing...' : 'Receipt & Math'}</span>
+                  </button>
+                )}
+                {onLaunchLiveCoPilot && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onTriggerHaptic(12);
+                      onLaunchLiveCoPilot('camera');
+                    }}
+                    disabled={isAnalyzing || isComputingMath}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-[11px] font-light text-emerald-100/90 hover:text-white transition disabled:opacity-45"
+                  >
+                    <Radio className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>Live Co-Pilot</span>
                   </button>
                 )}
               </div>

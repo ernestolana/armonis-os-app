@@ -73,6 +73,8 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
     id: 'create',
     verb: 'Create',
     samplePrompts: [
+      'Start visual co-pilot',
+      'Share my screen with Armonía',
       'Open camera',
       'Take a selfie',
       'Record a video',
@@ -83,6 +85,7 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
     id: 'learn',
     verb: 'Learn',
     samplePrompts: [
+      'Coach me through my camera',
       'Run a background research daemon on solid-state EV batteries vs LFP in 2027',
       'Live translate to Spanish',
       'Scan document with camera',

@@ -1,68 +1,78 @@
 # Armonía OS
 
-Armonía OS is an experimental, verb-driven mobile operating system interface built as a full-stack web application for **Build the future with the Gemini API (New Year Virtual Hackathon)**. Instead of presenting grids of isolated application icons or nested settings menus, Armonía OS organizes mobile computing around human intent, customizable verbs, stateful conversation memory, and invisible background service connectors.
+Armonía OS is an experimental, verb-driven Progressive Web OS built as a full-stack application for **Build the future with the Gemini API (New Year Virtual Hackathon)**. Instead of presenting grids of isolated application icons or nested settings menus, Armonía OS organizes mobile and desktop computing around human intent, customizable verbs, stateful conversation memory, and invisible background service connectors.
 
-Every AI capability in Armonía OS runs **100% on the Gemini API Free Tier** via the official `@google/genai` SDK (`^3.8.0`), with `GEMINI_API_KEY` protected strictly behind server-side Express routes.
+Every AI capability in Armonía OS runs **100% on the Gemini API Free Tier** via the official `@google/genai` SDK (`^3.8.0`), with `GEMINI_API_KEY` protected strictly behind server-side Express routes and never bundled into browser assets.
 
 ## Core Design Principles
 
-1. **Minimalist Borderless Canvas**: The idle home screen displays only the current time, date, an optional 1-line proactive situational whisper (only when high confidence and not in Do Not Disturb), active background service notifications, and the single Armonía emblem trigger—with zero borders, outlines, or card boxes across the OS.
+1. **Minimalist Borderless Canvas**: The idle home screen displays only the current time, date, an optional 1-line proactive situational whisper (when high confidence and not in Do Not Disturb), active background notifications, and the single Armonía emblem trigger—with zero borders, outlines, or card boxes anywhere in the OS.
 2. **Verb-Oriented Taxonomy**: Exploring intents reveals customizable verb categories (`Connect`, `Move`, `Do`, `Watch`, `Create`, `Learn`, and `Plan`) rather than application brands.
-3. **Clean Tap-to-Listen Voice & Text Input with Tap-to-Correct**: Tapping the Armonía emblem or interacting with the screen launches clean voice capture. Live transcription streams on screen; tapping the live transcript pauses capture immediately and opens a borderless on-screen touch keyboard for instant editing.
-4. **Prompt-Driven Ephemeral Settings & Compound Macro Chains**: Device controls have no permanent settings menu. Single commands (`"Volume to 50%"`, `"Background color to aurora"`) apply immediately via ephemeral HUDs, while compound multi-action phrases (`"Heading home: dim screen, Night Shift on, and text Sofia my ETA"`) execute sequentially in a single `"Harmonize"` macro chain.
-5. **Invisible Background Execution, Zero-App Memory Vault & Eyes-Free Mode**: Connected services run silently in the background by default; the Personal Memory Vault replaces separate Notes, Files, and Scanner apps; and Eyes-Free accessibility mode enables large high-contrast typography, distinct haptic cues, spoken confirmations, and 1-tap scene narration.
+3. **Clean Tap-to-Listen Voice & Text Input with Tap-to-Correct**: Microphone hardware stays OFF on the idle home screen until tapped. Live transcription appears in full before action execution, and tapping the live transcript pauses capture and opens a borderless on-screen keyboard for instant correction.
+4. **Prompt-Driven Ephemeral Settings, Quantitative Utilities & Compound Macros**: Single controls (`"Volume to 50%"`) apply immediately via ephemeral HUDs; compound phrases (`"Heading home: dim screen, Night Shift on, and text Sofia my ETA"`) execute sequentially in a `"Harmonize"` macro chain; and math/receipt questions run silently in a Python `code_execution` sandbox.
+5. **Zero-Login Workspace Fabric, Live Visual Co-Pilot, Privacy Shield & Installable PWA**: Judges boot directly into an interactive Workspace Digital Twin (with opt-in client-side Google OAuth 2.0), stream 1-FPS camera or desktop screen + 16 kHz duplex voice via Live Visual Co-Pilot, tokenize sensitive PII locally via On-Device Privacy Shield, and install Armonía OS as a standalone PWA with Web Share Target support.
 
-## 100% Free-Tier Google & Gemini API Architecture
+## 100% Free-Tier Google & Gemini API Architecture (8-Model Stack)
 
-All 7 Gemini models execute strictly server-side (or via server-minted ephemeral tokens) using `@google/genai` (`^3.8.0`), exponential backoff with random jitter on HTTP `429`/`503`, and dedicated `v1` and `v1beta` clients—never importing `@google/genai` into client bundles:
+All 8 Gemini models execute strictly server-side (or via server-minted single-use ephemeral tokens) using `@google/genai` (`^3.8.0`), exponential backoff with jitter on HTTP `429`/`503`, and dedicated `v1` and `v1beta` clients—never importing `@google/genai` under `src/`:
 
-- **Zero-Output-Token Pre-Router & Situational Routines (`gemini-decision-2` via `v1beta` Decisions API)**: Every incoming command is first evaluated by `decisionsAi.decisions.create` across 7 routes (`ephemeral_setting`, `foreground_summon`, `category_customization`, `maps_discovery`, `web_grounding`, `memory_vault`, `service_action` + `needs_helium`). The same Decisions API powers whisper-quiet situational routine suggestions via `POST /api/os/proactive-routine`.
-- **Stateful Intent Orchestration & Compound Macros (`gemini-3.5-flash-lite` + `gemini-helium` via `v1` Interactions API)**: Structured JSON schema outputs with `store: true` and `previous_interaction_id` chaining handle multi-turn follow-ups and 2–5 step `macro_execution` chains (`thinking_level: "minimal"` on `gemini-helium`).
-- **Real-Time Live Voice & Bilingual Interpreter (`gemini-live-1` via `v1beta` Ephemeral Token)**: `POST /api/os/live-token` mints a short-lived server-side token via `authTokens.create(...)`, allowing the browser to stream 16 kHz PCM audio and play 24 kHz PCM responses over a direct `BidiGenerateContentConstrained` WebSocket with zero exposed `GEMINI_API_KEY`—automatically falling back to a Turn-by-Turn Free-Tier Interpreter (`gemini-transcribe-1` -> `gemini-3.5-flash-lite` -> `gemini-3.8-flash-lite-tts`) if live quota is exhausted.
-- **Zero-App Personal Memory Vault & Semantic Settings (`gemini-embedding-2` via `ai.models.embedContent`)**: Powers both `"Smart Match"` across the 30-setting Settings Catalog (`POST /api/os/semantic-search`) and semantic recall in the Personal Memory Vault (`POST /api/os/memory/query`), where `gemini-3.5-flash-lite` synthesizes concise grounded answers and optional messaging actions from saved voice notes and camera captures.
-- **Google Search, Google Maps & URL Context Grounding**: Live web questions (`google_search`), nearby venue discovery (`google_maps` with geolocation and clickable Maps venue cards), and webpage/public YouTube summaries (`url_context` + privacy-enhanced `youtube-nocookie.com` embeds).
-- **Voice Transcription & Expressive Brief Speech (`gemini-transcribe-1` + `gemini-3.8-flash-lite-tts` via `v1beta` Interactions API)**: Server-side speech-to-text (`/api/os/transcribe`) and unary WAV confirmations (`/api/os/tts`), including Eyes-Free spoken confirmations and camera scene narration.
-- **Hybrid Offline Kernel & Voice-Summoned Telemetry**: A deterministic client-side offline kernel (`src/utils/offlineKernel.ts`) handles device settings, OS navigation, and local Memory Vault lookup in `< 15 ms` when offline, while saying `"Show kernel telemetry"` opens a borderless live inspector showing model routing, zero-token savings, latency, and active `previous_interaction_id`.
+- **Zero-Output-Token Pre-Router & Situational Routines (`gemini-decision-2` via `v1beta` Decisions API)**: Classifies commands across OS routes with zero output tokens (`decisions.create`) and evaluates whisper-quiet situational routines (`POST /api/os/proactive-routine`).
+- **Stateful Intent Orchestration, Compound Macros, Workspace & Background Daemons (`gemini-3.5-flash-lite` + `gemini-helium` via Interactions API)**: Structured JSON schema outputs with `store: true` and `previous_interaction_id` chaining handle multi-turn follow-ups, `macro_execution` chains, multi-step Google Workspace orchestration (`POST /api/os/workspace`), and non-blocking asynchronous Cloud Kernel Daemons (`background: true` via `/api/os/daemon/*`).
+- **Invisible OS Quantitative Utilities (`code_execution` + `google_search`)**: `POST /api/os/compute` runs server-side Python code execution on `gemini-helium` (with structured fallback) for exact bill splitting, receipt math from Camera captures, unit/currency conversions, and inline SVG charts.
+- **See-and-Speak Live Visual Co-Pilot & Bilingual Interpreter (`gemini-live-1` + `gemini-live-duplex-1` via `v1beta` Ephemeral Tokens)**: `POST /api/os/live-copilot-token` and `POST /api/os/live-token` mint short-lived single-use `auth_tokens/` tokens via `authTokens.create(...)` for direct browser `BidiGenerateContentConstrained` WebSockets—streaming 1-FPS Camera Lens (`640x360`) or desktop Screen Co-Worker (`1280x720`) JPEG frames simultaneously with 16 kHz duplex PCM voice, 24 kHz barge-in audio playback, live rolling captions, automatic `"Snap & Coach Turn"` fallback, and 1-tap Memory Vault saving.
+- **Zero-App Personal Memory Vault & Semantic Settings (`gemini-embedding-2` via `ai.models.embedContent`)**: Powers `"Smart Match"` across the 30-setting Settings Catalog (`POST /api/os/semantic-search`) and semantic recall in the Personal Memory Vault (`POST /api/os/memory/query`).
+- **Google Search, Google Maps & URL Context Grounding**: Live web questions (`google_search`), nearby venue discovery (`google_maps` with clickable Maps cards), and webpage/public YouTube analysis (`url_context` + privacy-enhanced `youtube-nocookie.com` embeds).
+- **Voice Transcription & Expressive Brief Speech (`gemini-transcribe-1` + `gemini-3.8-flash-lite-tts` via `v1beta` Interactions API)**: Server-side speech-to-text (`/api/os/transcribe`) and unary WAV confirmations (`/api/os/tts`), including Eyes-Free narration and fallback Co-Pilot turns.
+- **On-Device Privacy Shield, Offline Kernel & Voice-Summoned Telemetry**: `src/utils/privacyShield.ts` deterministically tokenizes payment cards, IDs, IBANs, and secrets in-memory before prompts leave the browser and re-hydrates responses locally; `src/utils/offlineKernel.ts` handles offline settings/navigation/memory in `< 15 ms`; and `"Show kernel telemetry"` opens the live 8-model inspector.
 
 ## Technical Stack
 
-- **Frontend**: React 19, TypeScript 5.7, Vite 6, Tailwind CSS 3, and Lucide Icons.
-- **Backend Kernel**: Node.js 22 and Express 4 serving both the compiled Vite SPA and `/api/os/*` endpoints (`/interpret`, `/transcribe`, `/tts`, `/vision`, `/semantic-search`, `/memory/query`, `/live-token`, `/proactive-routine`) from a single container on port `8080`.
-- **Google Maps Platform & Sandboxed Connectors**: Google Maps Platform Embed API (interactive **Place** and **Directions** modes) alongside trademark-safe sandboxed connectors (`RouteFlow Live`, `VeloRide`, `PulseChat`, `DirectSMS`, `CineStream`, `AuraVideo+`, and `FocusNotes Cloud`) pre-loaded with a demo profile, pre-seeded Memory Vault entries, and open-licensed Creative Commons cinema streams (`Big Buck Bunny` and `Sintel`, Blender Foundation CC-BY).
+- **Frontend**: React 19, TypeScript 5.7, Vite 6, Tailwind CSS 3, Lucide Icons, and PWA (`manifest.webmanifest` + `public/sw.js` with Web Share Target).
+- **Backend Kernel**: Node.js 22 and Express 4 serving the compiled Vite SPA and `/api/os/*` endpoints (`/interpret`, `/transcribe`, `/tts`, `/vision`, `/semantic-search`, `/memory/query`, `/compute`, `/workspace`, `/daemon/start`, `/daemon/:id`, `/daemon/:id/cancel`, `/live-token`, `/live-copilot-token`, `/proactive-routine`) from a single container on port `8080`.
+- **Google Maps Platform, Dual-Mode Workspace & Sandboxed Connectors**: Google Maps Platform Embed API (**Place** and **Directions** modes), Zero-Login Workspace Digital Twin + opt-in client-side Google Identity Services OAuth 2.0 (Calendar, Gmail, Tasks, Drive), trademark-safe sandboxed connectors, and Blender Foundation Creative Commons CC-BY cinema streams (`Big Buck Bunny` and `Sintel`).
 
 ## Project Structure
 
 ```text
 armonia-os/
-├── Dockerfile                        # Single-container production build (Cloud Run, port 8080)
-├── apphosting.yaml                   # Firebase App Hosting runtime & secret configuration
-├── cloudbuild.yaml                   # Cloud Build deployment pipeline
-├── firebase.json                     # Firebase project binding
-├── package.json                      # Client + server build, start, and verify:live scripts
-├── .env.example                      # Free-Tier environment template (GEMINI_API_KEY + model defaults)
-├── SUBMISSION.md                     # Competition submission copy, demo script, and checklist
+├── Dockerfile                          # Single-container production build (Cloud Run, port 8080)
+├── apphosting.yaml                     # Firebase App Hosting runtime & secret configuration
+├── cloudbuild.yaml                     # Cloud Build deployment pipeline
+├── firebase.json                       # Firebase project binding
+├── package.json                        # Client + server build, start, and verify:live scripts
+├── .env.example                        # 8-model Free-Tier environment template
+├── SUBMISSION.md                       # Competition submission copy, demo script, and checklist
+├── public/
+│   ├── manifest.webmanifest            # Installable PWA manifest + Web Share Target (/share-target)
+│   └── sw.js                           # Offline shell cache & share-target handler
 ├── scripts/
-│   └── verify_live_deployment.mjs    # Automated 9-point live URL, key-scan & Gemini runtime verifier
+│   └── verify_live_deployment.mjs      # Automated 12-point live URL, key-scan & Gemini runtime verifier
 ├── shared/
-│   ├── types.ts                      # Shared OS state, macros, memory vault, live & telemetry types
-│   └── settingsCatalog.ts            # 30-setting semantic catalog including Eyes-Free Mode
+│   ├── types.ts                        # Shared OS, compute, workspace, daemon & Co-Pilot types
+│   ├── settingsCatalog.ts              # 30-setting semantic catalog including Eyes-Free Mode
+│   └── workspaceSeed.ts                # Zero-login Judge Workspace Digital Twin seed
 ├── server/
-│   ├── index.ts                      # Express server, validated /api/os/* routes, and static SPA host
-│   └── geminiService.ts              # All 7 Free-Tier Gemini models, grounding, memory & ephemeral tokens
+│   ├── index.ts                        # Express server, validated /api/os/* routes, and static SPA host
+│   ├── geminiService.ts                # All 8 Free-Tier Gemini models, code_execution, daemons & tokens
+│   └── workspaceService.ts             # Dual-Mode Workspace orchestrator (Digital Twin + live Google APIs)
 └── src/
-    ├── App.tsx                       # Minimalist borderless shell, macros, whispers, and overlays
+    ├── App.tsx                         # Minimalist borderless shell, macros, daemons, whispers & overlays
     ├── components/
-    │   ├── CameraOverlay.tsx         # Vision Q&A, Live Translate, Save to Memory & Narrate Aloud
-    │   ├── MemoryVaultOverlay.tsx    # Borderless semantic Personal Memory Vault
-    │   ├── LiveInterpreterOverlay.tsx# Ephemeral-token gemini-live-1 WebSocket + turn-by-turn fallback
-    │   └── KernelTelemetryOverlay.tsx# Voice-summoned judge telemetry inspector
-    ├── data/
-    │   └── defaultProfile.ts         # Demo persona, verb categories, pre-seeded memories & CC-BY catalog
+    │   ├── CameraOverlay.tsx           # Vision Q&A, Live Translate, Receipt & Math & Live Co-Pilot launch
+    │   ├── LiveCoPilotOverlay.tsx      # 1-FPS Camera Lens & Screen Co-Worker + 16 kHz duplex voice
+    │   ├── ComputeResultOverlay.tsx    # Borderless Python code_execution math & inline SVG charts
+    │   ├── WorkspaceOverlay.tsx        # Zero-login Digital Twin + opt-in client-side Google OAuth 2.0
+    │   ├── MemoryVaultOverlay.tsx      # Borderless semantic Personal Memory Vault
+    │   ├── LiveInterpreterOverlay.tsx  # Ephemeral-token gemini-live-1 bilingual voice interpreter
+    │   └── KernelTelemetryOverlay.tsx  # Voice-summoned 8-model & Privacy Shield telemetry inspector
+    ├── data/defaultProfile.ts          # Demo persona, verb categories, pre-seeded memories & CC-BY catalog
     ├── hooks/
-    │   ├── useOSSettings.ts          # Ephemeral settings & Eyes-Free Mode haptics/accessibility
-    │   └── useVoiceEngine.ts         # Tap-to-listen Web Speech + MediaRecorder STT + Gemini TTS hook
+    │   ├── useOSSettings.ts            # Ephemeral settings & Eyes-Free Mode accessibility
+    │   ├── usePWAInstall.ts            # Installable PWA prompt & standalone detection
+    │   └── useVoiceEngine.ts           # Tap-to-listen Web Speech + MediaRecorder STT + Gemini TTS
     └── utils/
-        └── offlineKernel.ts          # <15ms deterministic offline fallback for settings, nav & memory
+        ├── offlineKernel.ts            # <15ms deterministic offline fallback for settings, nav & memory
+        └── privacyShield.ts            # On-device reversible PII tokenization & local re-hydration
 ```
 
 ## Local Quickstart
@@ -72,24 +82,25 @@ armonia-os/
    ```bash
    cp .env.example .env
    ```
-3. Install dependencies and start both the Express kernel (port `8080`) and Vite client (port `5173` proxying `/api` to `8080`):
+3. Install dependencies and start the server (`npm run dev`):
    ```bash
    npm install
    npm run dev
    ```
-4. Open `http://localhost:5173` and try:
-   - `"Volume to 50%"` (routed by `gemini-decision-2` -> instant ephemeral HUD)
+4. Try flagship commands:
+   - `"Volume to 50%"` (zero-token `gemini-decision-2` -> instant ephemeral HUD)
    - `"Heading home: dim screen, Night Shift on, and text Sofia my ETA"` (compound `macro_execution` chain)
-   - `"What gate is my flight?"` or `"Show my memory vault"` (semantic recall via `gemini-embedding-2`)
-   - `"Start live interpreter"` (server-minted `v1beta` ephemeral token -> `gemini-live-1` live speech)
-   - `"Turn on Eyes-Free mode"` (large high-contrast text, spoken confirmations, haptics, and 1-tap scene narration)
-   - `"Show kernel telemetry"` (live 7-model Free-Tier architecture & latency inspector)
+   - `"Split a $148.60 dinner with 15% tip 4 ways"` (Python `code_execution` invisible quantitative utility)
+   - `"Open workspace"` or `"Move my 3pm review to tomorrow at 4pm and add prepare deck to my tasks"` (Dual-Mode Workspace Digital Twin)
+   - `"Run a background research daemon on solid-state EV batteries vs LFP in 2027"` (asynchronous `background: true` Cloud Daemon)
+   - `"Start visual co-pilot"` or `"Share my screen with Armonía"` (1-FPS Camera Lens / Screen Co-Worker + 16 kHz duplex voice)
+   - `"What gate is my flight?"` (semantic recall via `gemini-embedding-2`)
+   - `"Show kernel telemetry"` (live 8-model Free-Tier & Privacy Shield inspector)
 
-## Cloud Deployment (Cloud Run & Firebase App Hosting — Port 8080)
+## Cloud Deployment & 12-Point Live Verification
 
-- **Google Cloud Run**: Build and deploy using the included `Dockerfile` (listens on `0.0.0.0:${PORT:-8080}`). Configure `GEMINI_API_KEY` as a server environment variable or Secret Manager secret so no credentials ever reach client bundles.
-- **Firebase App Hosting**: Link your GitHub repository to Firebase App Hosting. `apphosting.yaml` maps `GEMINI_API_KEY` from Cloud Secret Manager and scales to zero when idle.
-- **Automated Live Verification**: After deploying, verify public access, zero exposed browser keys, Decision 2 routing, stateful Interactions chaining, TTS synthesis, Embedding 2 search, Memory Vault query, and Live API ephemeral token minting:
+- **Google Cloud Run / Firebase App Hosting**: Deploy using `Dockerfile` or `apphosting.yaml` (port `8080`) with `GEMINI_API_KEY` stored only in server secrets.
+- **Automated 12-Point Verification**:
   ```bash
   npm run verify:live -- https://your-deployed-url.run.app
   ```
@@ -98,4 +109,4 @@ armonia-os/
 
 Built newly between December 31, 2026, and January 10, 2027, by Ernesto Pablo Lana Ulloa as original work for **Build the future with the Gemini API**.
 
-**Disclosures**: Initialized with the `google-gemini/aistudio-repository-template` starter template in Google AI Studio Build Mode. Uses standard open-source packages (`react`, `react-dom`, `express`, `cors`, `dotenv`, `tailwindcss`, `lucide-react`, `vite`, `typescript`, `tsx`), the official `@google/genai` SDK, Google Maps Platform, privacy-enhanced YouTube embeds, and open-licensed Creative Commons CC-BY animated films from the Blender Foundation (`Big Buck Bunny` and `Sintel`). Released under the MIT License.
+**Disclosures**: Initialized with the `google-gemini/aistudio-repository-template` starter template in Google AI Studio Build Mode. Uses standard open-source packages (`react`, `react-dom`, `express`, `cors`, `dotenv`, `tailwindcss`, `lucide-react`, `vite`, `typescript`, `tsx`), the official `@google/genai` SDK, Google Maps Platform, optional Google Identity Services OAuth 2.0, privacy-enhanced YouTube embeds, and open-licensed Creative Commons CC-BY animated films from the Blender Foundation (`Big Buck Bunny` and `Sintel`). Released under the MIT License.

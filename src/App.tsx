@@ -32,6 +32,7 @@ import type {
   EphemeralSettingMutation,
   GroundedResponsePayload,
   KernelTelemetryEntry,
+  LiveCoPilotSource,
   LiveInterpreterDirective,
   MacroStep,
   MapEmbedMode,
@@ -68,6 +69,7 @@ import { CameraOverlay } from './components/CameraOverlay';
 import { GoogleMapsView } from './components/GoogleMapsView';
 import { MemoryVaultOverlay } from './components/MemoryVaultOverlay';
 import { LiveInterpreterOverlay } from './components/LiveInterpreterOverlay';
+import { LiveCoPilotOverlay } from './components/LiveCoPilotOverlay';
 import { KernelTelemetryOverlay } from './components/KernelTelemetryOverlay';
 import { ComputeResultOverlay } from './components/ComputeResultOverlay';
 import { WorkspaceOverlay } from './components/WorkspaceOverlay';
@@ -88,6 +90,7 @@ type ActiveOverlay =
   | 'camera'
   | 'memory_vault'
   | 'live_interpreter'
+  | 'live_copilot'
   | 'telemetry'
   | 'compute_result'
   | 'workspace';
@@ -228,6 +231,7 @@ export default function App() {
   const [computeResult, setComputeResult] = useState<ComputeUtilityResponse | null>(null);
   const [cameraDirective, setCameraDirective] = useState<CameraLaunchDirective | null>(null);
   const [liveDirective, setLiveDirective] = useState<LiveInterpreterDirective | null>(null);
+  const [liveCoPilotSource, setLiveCoPilotSource] = useState<LiveCoPilotSource>('camera');
   const [mapEmbedMode, setMapEmbedMode] = useState<MapEmbedMode>('place');
   const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(null);
   const [previousInteractionId, setPreviousInteractionId] = useState<string | undefined>(undefined);
@@ -1359,6 +1363,13 @@ export default function App() {
           keyboardOriginOverlayRef.current = 'none';
           setLiveDirective({ sourceLanguage: 'English', targetLanguage: 'Spanish' });
           setOverlay('live_interpreter');
+          return;
+        }
+
+        if (action === 'open_live_copilot') {
+          keyboardOriginOverlayRef.current = 'none';
+          setLiveCoPilotSource(res.osNavigation.preferredSource || 'camera');
+          setOverlay('live_copilot');
           return;
         }
 
@@ -3098,6 +3109,11 @@ export default function App() {
               setCameraDirective(null);
               setOverlay('compute_result');
             }}
+            onLaunchLiveCoPilot={(src) => {
+              setCameraDirective(null);
+              setLiveCoPilotSource(src || 'camera');
+              setOverlay('live_copilot');
+            }}
             onClose={() => {
               setCameraDirective(null);
               setOverlay('none');
@@ -3200,6 +3216,20 @@ export default function App() {
               setLiveDirective(null);
               setOverlay('none');
             }}
+          />
+        )}
+
+        {/* OVERLAY 2J: SEE-AND-SPEAK LIVE VISUAL CO-PILOT (CAMERA LENS & SCREEN CO-WORKER) */}
+        {overlay === 'live_copilot' && (
+          <LiveCoPilotOverlay
+            backgroundColor={backgroundColor}
+            initialSource={liveCoPilotSource}
+            eyesFreeMode={settings.eyesFreeMode}
+            onSaveToMemory={(title, content) => addMemoryItem(title, content, 'camera')}
+            onSpeakText={(text) => speakBrief(text, { force: true })}
+            onRecordTelemetry={recordTelemetry}
+            onTriggerHaptic={triggerHaptic}
+            onClose={() => setOverlay('none')}
           />
         )}
 

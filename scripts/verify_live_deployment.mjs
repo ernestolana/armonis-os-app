@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Armonía OS: Automated 9-Point Competition Compliance & Live URL Verification Script
+ * Armonía OS: Automated 12-Point Competition Compliance & Live URL Verification Script
  * Usage:
  *   npm run verify:live -- https://your-deployed-url.run.app
  *   node scripts/verify_live_deployment.mjs https://your-deployed-url.run.app
@@ -55,6 +55,59 @@ const sampleMemoryItems = [
   },
 ];
 
+const sampleWorkspaceSnapshot = {
+  mode: 'twin',
+  connectedEmail: 'judge.demo@armonia.os',
+  events: [
+    {
+      id: 'ev-design-review',
+      title: 'Armonía OS Design Review',
+      startIso: '2027-01-05T15:00:00.000Z',
+      endIso: '2027-01-05T15:45:00.000Z',
+      location: 'Studio Meet',
+      attendees: ['Sofia', 'Carlos'],
+    },
+  ],
+  emails: [
+    {
+      id: 'em-sofia-1',
+      from: 'Sofia',
+      subject: 'Final demo checklist',
+      snippet: 'Confirming our 3pm review slot and slide deck notes.',
+      timestamp: 1735689600000,
+    },
+  ],
+  tasks: [
+    { id: 'tk-1', title: 'Review voice UX latency', dueLabel: 'Today', completed: false },
+    { id: 'tk-2', title: 'Check Cloud Run deployment health', dueLabel: 'Tomorrow', completed: false },
+  ],
+  docs: [
+    {
+      id: 'doc-1',
+      title: 'Armonía OS Architecture Brief',
+      summary: '8-model Free-Tier Gemini stack with zero-border UI and server-side key isolation.',
+      updatedLabel: 'Updated today',
+    },
+  ],
+};
+
+const AIZA_KEY_RE = /AIza[0-9A-Za-z_-]{35}/g;
+
+function assertNoLeakedKeys(content, sourceLabel, serverGeminiKey, allowedMapsKey) {
+  if (serverGeminiKey && content.includes(serverGeminiKey)) {
+    throw new Error(`Check 2 FAILED: Exposed GEMINI_API_KEY value found in ${sourceLabel}!`);
+  }
+  if (/GEMINI_API_KEY/i.test(content)) {
+    throw new Error(`Check 2 FAILED: Suspicious GEMINI_API_KEY reference in ${sourceLabel}!`);
+  }
+  const keyMatches = content.match(AIZA_KEY_RE) || [];
+  for (const key of keyMatches) {
+    if (!allowedMapsKey || key !== allowedMapsKey) {
+      throw new Error(`Check 2 FAILED: Exposed Google API key (${key.slice(0, 8)}...) found in ${sourceLabel}!`);
+    }
+  }
+}
+
 async function runChecks() {
   console.log(`Auditing live Armonía OS deployment at: ${baseUrl}\n`);
 
@@ -64,27 +117,24 @@ async function runChecks() {
     throw new Error(`Check 1 FAILED: Root URL returned HTTP ${htmlRes.status} (expected 200 with zero login redirect).`);
   }
   const htmlText = await htmlRes.text();
-  console.log('[PASS] 1/9 Root HTML reachable publicly with HTTP 200 and zero login redirect.');
+  console.log('[PASS] 1/12 Root HTML reachable publicly with HTTP 200 and zero login redirect.');
 
-  // Check 2: Scan HTML & linked JS assets for exposed GEMINI_API_KEY (note: VITE_GOOGLE_MAPS_API_KEY is a restricted browser-side Maps Embed key)
-  const serverGeminiKey = process.env.GEMINI_API_KEY || '';
-  if (serverGeminiKey && htmlText.includes(serverGeminiKey)) {
-    throw new Error('Check 2 FAILED: Detected GEMINI_API_KEY in root HTML.');
-  }
+  // Check 2: Scan HTML & linked JS assets for exposed GEMINI_API_KEY and AIza[0-9A-Za-z_-]{35}
+  const serverGeminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const allowedMapsKey = (process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+  assertNoLeakedKeys(htmlText, 'root HTML', serverGeminiKey, allowedMapsKey);
+
   const scriptMatches = [...htmlText.matchAll(/src=["'](\/assets\/[^"']+\.js)["']/g)];
   for (const match of scriptMatches) {
     const jsRes = await fetch(`${baseUrl}${match[1]}`);
     const jsText = await jsRes.text();
-    if (serverGeminiKey && jsText.includes(serverGeminiKey)) {
-      throw new Error(`Check 2 FAILED: Exposed GEMINI_API_KEY found in client bundle ${match[1]}!`);
-    }
-    if (/GEMINI_API_KEY/i.test(jsText)) {
-      throw new Error(`Check 2 FAILED: Suspicious GEMINI_API_KEY reference in client bundle ${match[1]}!`);
-    }
+    assertNoLeakedKeys(jsText, `client bundle ${match[1]}`, serverGeminiKey, allowedMapsKey);
   }
-  console.log(`[PASS] 2/9 Scanned root HTML and ${scriptMatches.length} client JS bundle(s): 0 exposed Gemini API keys.`);
+  console.log(
+    `[PASS] 2/12 Scanned root HTML and ${scriptMatches.length} client JS bundle(s): 0 exposed GEMINI_API_KEY or AIza keys.`
+  );
 
-  // Check 3: /api/health Free-Tier model configuration & server-side GEMINI_API_KEY check
+  // Check 3: /api/health 8-model Free-Tier configuration & code_execution tool registration
   const healthRes = await fetch(`${baseUrl}/api/health`);
   if (!healthRes.ok) {
     throw new Error(`Check 3 FAILED: /api/health returned HTTP ${healthRes.status}.`);
@@ -96,8 +146,30 @@ async function runChecks() {
   if (health.tier !== 'free') {
     throw new Error(`Check 3 FAILED: Expected tier="free", got "${health.tier}".`);
   }
+  const requiredModelKeys = [
+    'decision',
+    'primary',
+    'escalation',
+    'transcribe',
+    'tts',
+    'embedding',
+    'live',
+    'liveDuplex',
+  ];
+  const missingModels = requiredModelKeys.filter((k) => !health.models?.[k]);
+  if (missingModels.length > 0) {
+    throw new Error(`Check 3 FAILED: /api/health missing Free-Tier models: ${missingModels.join(', ')}.`);
+  }
+  if (health.models.liveDuplex !== 'gemini-live-duplex-1') {
+    throw new Error(
+      `Check 3 FAILED: Expected models.liveDuplex="gemini-live-duplex-1", got "${health.models.liveDuplex}".`
+    );
+  }
+  if (!Array.isArray(health.groundingTools) || !health.groundingTools.includes('code_execution')) {
+    throw new Error('Check 3 FAILED: /api/health groundingTools missing "code_execution".');
+  }
   console.log(
-    `[PASS] 3/9 /api/health online (tier=${health.tier}, decision=${health.models?.decision}, primary=${health.models?.primary}, transcribe=${health.models?.transcribe}, tts=${health.models?.tts}, embedding=${health.models?.embedding}, live=${health.models?.live}, tools=${(health.groundingTools || []).join(',')}).`
+    `[PASS] 3/12 /api/health online (8 Free-Tier models incl. liveDuplex=${health.models.liveDuplex}, tools=${health.groundingTools.join(',')}).`
   );
 
   // Check 4: Live Gemini Decision 2 runtime pre-routing test ("Volume to 50%")
@@ -117,7 +189,7 @@ async function runChecks() {
     );
   }
   console.log(
-    `[PASS] 4/9 Live Gemini Decision 2 routing succeeded (intentType=${setJson.intentType}, route=${setJson.decisionRoute}, confidence=${setJson.decisionConfidence?.toFixed?.(2) ?? 'n/a'}).`
+    `[PASS] 4/12 Live Gemini Decision 2 routing succeeded (intentType=${setJson.intentType}, route=${setJson.decisionRoute}, confidence=${setJson.decisionConfidence?.toFixed?.(2) ?? 'n/a'}).`
   );
 
   // Check 5: Live Stateful Interactions API two-turn chaining test
@@ -156,7 +228,7 @@ async function runChecks() {
     throw new Error('Check 5 (Turn 2) FAILED: Missing chained interactionId on follow-up turn.');
   }
   console.log(
-    `[PASS] 5/9 Stateful Interactions API chaining succeeded (turn1=${turn1Json.intentType} -> turn2=${turn2Json.intentType}, route=${turn2Json.decisionRoute}).`
+    `[PASS] 5/12 Stateful Interactions API chaining succeeded (turn1=${turn1Json.intentType} -> turn2=${turn2Json.intentType}, route=${turn2Json.decisionRoute}).`
   );
 
   // Check 6: Live Gemini 3.8 Flash-Lite TTS check (v1beta unary WAV)
@@ -174,7 +246,7 @@ async function runChecks() {
     throw new Error('Check 6 FAILED: /api/os/tts returned empty audioBase64.');
   }
   console.log(
-    `[PASS] 6/9 Live Gemini 3.8 Flash-Lite TTS succeeded (mimeType=${ttsJson.mimeType}, bytes=${Math.round(
+    `[PASS] 6/12 Live Gemini 3.8 Flash-Lite TTS succeeded (mimeType=${ttsJson.mimeType}, bytes=${Math.round(
       (ttsJson.audioBase64.length * 3) / 4
     )}).`
   );
@@ -194,7 +266,7 @@ async function runChecks() {
     throw new Error('Check 7 FAILED: /api/os/semantic-search returned empty matches.');
   }
   console.log(
-    `[PASS] 7/9 Live Gemini Embedding 2 semantic search succeeded (topMatch=${embedJson.matches[0].settingKey}, score=${embedJson.matches[0].score?.toFixed?.(3)}).`
+    `[PASS] 7/12 Live Gemini Embedding 2 semantic search succeeded (topMatch=${embedJson.matches[0].settingKey}, score=${embedJson.matches[0].score?.toFixed?.(3)}).`
   );
 
   // Check 8: Live Personal Memory Vault semantic query check
@@ -216,7 +288,7 @@ async function runChecks() {
     throw new Error(`Check 8 FAILED: Unexpected Memory Vault answer: "${memJson.answer || ''}"`);
   }
   console.log(
-    `[PASS] 8/9 Live Personal Memory Vault query succeeded (model=${memJson.model}, matched=${(memJson.matchedItemIds || []).join(',')}).`
+    `[PASS] 8/12 Live Personal Memory Vault query succeeded (model=${memJson.model}, matched=${(memJson.matchedItemIds || []).join(',')}).`
   );
 
   // Check 9: Live server-minted Ephemeral Token check for gemini-live-1
@@ -237,10 +309,90 @@ async function runChecks() {
     throw new Error('Check 9 FAILED: /api/os/live-token leaked server GEMINI_API_KEY!');
   }
   console.log(
-    `[PASS] 9/9 Live ephemeral token minting succeeded (model=${liveJson.model}, expiresAt=${liveJson.expiresAt}).`
+    `[PASS] 9/12 Live ephemeral token minting succeeded (model=${liveJson.model}).`
   );
 
-  console.log('\nALL 9 STAGE-ONE HACKATHON COMPLIANCE CHECKS PASSED.');
+  // Check 10: Live Quantitative Utility (Python code_execution) check
+  const computeRes = await fetch(`${baseUrl}/api/os/compute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt: 'Split a $120 bill evenly among 3 people after adding 15% tip',
+    }),
+  });
+  if (!computeRes.ok) {
+    const errText = await computeRes.text();
+    throw new Error(`Check 10 FAILED: /api/os/compute returned HTTP ${computeRes.status}: ${errText}`);
+  }
+  const computeJson = await computeRes.json();
+  const combinedComputeText = `${computeJson.answer || ''} ${computeJson.executionOutput || ''}`;
+  if (!/\b46(?:\.00?)?\b/.test(combinedComputeText)) {
+    throw new Error(
+      `Check 10 FAILED: Expected /api/os/compute answer mentioning 46, got "${computeJson.answer || ''}".`
+    );
+  }
+  console.log(
+    `[PASS] 10/12 Live Python code_execution compute succeeded (model=${computeJson.model}, answer="${String(
+      computeJson.answer || ''
+    ).slice(0, 72)}").`
+  );
+
+  // Check 11: Dual-Mode Workspace Fabric (Zero-Login Digital Twin) check
+  const wsRes = await fetch(`${baseUrl}/api/os/workspace`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      utterance: 'Add buy adapter to my tasks',
+      snapshot: sampleWorkspaceSnapshot,
+    }),
+  });
+  if (!wsRes.ok) {
+    const errText = await wsRes.text();
+    throw new Error(`Check 11 FAILED: /api/os/workspace returned HTTP ${wsRes.status}: ${errText}`);
+  }
+  const wsJson = await wsRes.json();
+  const newTasksCount = Array.isArray(wsJson.updatedSnapshot?.tasks)
+    ? wsJson.updatedSnapshot.tasks.length
+    : 0;
+  if (newTasksCount <= sampleWorkspaceSnapshot.tasks.length) {
+    throw new Error(
+      `Check 11 FAILED: Expected tasks.length > ${sampleWorkspaceSnapshot.tasks.length}, got ${newTasksCount}.`
+    );
+  }
+  console.log(
+    `[PASS] 11/12 Live Workspace Digital Twin orchestration succeeded (tasks=${sampleWorkspaceSnapshot.tasks.length}->${newTasksCount}, model=${wsJson.model}).`
+  );
+
+  // Check 12: Live Visual Co-Pilot Ephemeral Token check (POST /api/os/live-copilot-token)
+  const copilotRes = await fetch(`${baseUrl}/api/os/live-copilot-token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ preferredMode: 'multimodal_live' }),
+  });
+  if (!copilotRes.ok) {
+    const errText = await copilotRes.text();
+    throw new Error(
+      `Check 12 FAILED: /api/os/live-copilot-token returned HTTP ${copilotRes.status}: ${errText}`
+    );
+  }
+  const copilotJson = await copilotRes.json();
+  const tokenStr = String(copilotJson.token || '');
+  if (!tokenStr.startsWith('auth_tokens/')) {
+    throw new Error(
+      `Check 12 FAILED: Expected short-lived "auth_tokens/..." token, got "${tokenStr.slice(0, 24)}".`
+    );
+  }
+  if (
+    (serverGeminiKey && tokenStr.includes(serverGeminiKey)) ||
+    AIZA_KEY_RE.test(JSON.stringify(copilotJson))
+  ) {
+    throw new Error('Check 12 FAILED: /api/os/live-copilot-token leaked raw API key!');
+  }
+  console.log(
+    `[PASS] 12/12 Live Visual Co-Pilot ephemeral token succeeded (stream=${copilotJson.activeStreamModel}, duplex=${copilotJson.duplexModel}, expiresAt=${copilotJson.expiresAt}).`
+  );
+
+  console.log('\nALL 12 STAGE-ONE HACKATHON COMPLIANCE CHECKS PASSED.');
 }
 
 runChecks().catch((err) => {
