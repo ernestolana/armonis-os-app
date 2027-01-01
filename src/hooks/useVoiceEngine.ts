@@ -131,7 +131,7 @@ export function useVoiceEngine(options: {
   }, [clearTimers, releaseMediaStream, releaseSpeechRecognition]);
 
   /**
-   * Fallback Audio Recorder -> Server-side Gemini 3.5 Transcribe (/api/os/transcribe)
+   * Fallback Audio Recorder -> Server-side Gemini Transcribe 1 (/api/os/transcribe)
    * Used only when browser Web Speech API is unavailable or blocked by a browser network service error.
    * Routes zero audio to speakers/headphones so headphone drivers never click or feedback.
    */
@@ -313,7 +313,7 @@ export function useVoiceEngine(options: {
         return;
       }
 
-      // Browser blocked Web Speech cloud service (e.g. Brave/Chromium/iframe), try MediaRecorder -> Gemini 3.5 Transcribe
+      // Browser blocked Web Speech cloud service (e.g. Brave/Chromium/iframe), try MediaRecorder -> Gemini Transcribe 1
       if (ev.error === 'network' || ev.error === 'service-not-allowed') {
         releaseSpeechRecognition();
         void startRecorderFallback();

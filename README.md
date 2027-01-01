@@ -18,7 +18,7 @@ All Gemini calls execute server-side in `server/geminiService.ts` using `@google
 
 - **Zero-Output-Token Pre-Router (`gemini-decision-2` via `v1beta` Decisions API)**: Every incoming command is first evaluated by `decisionsAi.decisions.create` in a single batched call (`route` choice + `needs_helium` yes/no probability). High-confidence settings, foreground summons, and simple verb additions resolve instantaneously without burning LLM generation tokens, while complex or open-ended requests escalate cleanly to `gemini-helium`.
 - **Stateful Intent Orchestration (`gemini-3.5-flash-lite` + `gemini-helium` via `v1` Interactions API)**: Structured JSON schema outputs with `store: true` and `previous_interaction_id` chaining allow natural multi-turn follow-ups (e.g., `"I want to go home"` followed by `"Actually make it a ride instead"`). `gemini-helium` runs with `thinking_level: "minimal"` for responsive turn latency.
-- **Voice Transcription Fallback (`gemini-3.5-transcribe` via `v1beta` Interactions API)**: When browser Web Speech recognition is unavailable or blocked, the client captures audio via `MediaRecorder` and transcribes it server-side through `/api/os/transcribe`.
+- **Voice Transcription Fallback (`gemini-transcribe-1` via `v1beta` Interactions API)**: When browser Web Speech recognition is unavailable or blocked, the client captures audio via `MediaRecorder` and transcribes it server-side through `/api/os/transcribe`.
 - **Expressive Brief Speech (`gemini-3.8-flash-lite-tts` via `v1beta` Interactions API)**: Spoken OS confirmations synthesize unary WAV audio (`audio/wav`) via `/api/os/tts` with `response_format: { type: "audio" }` and `speech_config`, falling back gracefully to browser SpeechSynthesis if audio playback is blocked.
 - **Procedural Ambient Moods (Zero Paid Models)**: Canvas color and mood requests render rich dark CSS gradients natively on the Free Tier with zero paid image generation required.
 
@@ -45,7 +45,7 @@ armonia-os/
 │   └── types.ts                      # Shared OS state, connector, and Gemini JSON schema interfaces
 ├── server/
 │   ├── index.ts                      # Express server, validated /api/os/* routes, and static SPA host
-│   └── geminiService.ts              # Decision 2, stateful Interactions, 3.5 Transcribe, and 3.8 TTS
+│   └── geminiService.ts              # Decision 2, stateful Interactions, Transcribe 1, and 3.8 TTS
 └── src/
     ├── App.tsx                       # Minimalist clock shell, ephemeral HUDs, keyboard, and overlays
     ├── main.tsx                      # React root mount

@@ -2,7 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import type { OSInterpretRequest, OSInterpretationResult, OSSettingKey } from '../shared/types.js';
 import { ALL_SETTING_KEYS } from '../shared/settingsCatalog.js';
 
-const DEPRECATED_MODEL_RE = /^(gemini-(1\.5|2\.0|2\.5|4-argon)|gemini-transcribe-1)/i;
+const DEPRECATED_MODEL_RE = /^(gemini-(1\.5|2\.0|2\.5|4-argon)|gemini-3\.5-transcribe)/i;
 
 function resolveSafeModel(envValue: string | undefined, fallback: string): string {
   const trimmed = envValue?.trim();
@@ -17,7 +17,7 @@ export const FREE_TIER_MODELS = {
   decision: resolveSafeModel(process.env.GEMINI_DECISION_MODEL, 'gemini-decision-2'),
   primary: resolveSafeModel(process.env.GEMINI_PRIMARY_MODEL, 'gemini-3.5-flash-lite'),
   escalation: resolveSafeModel(process.env.GEMINI_FALLBACK_MODEL, 'gemini-helium'),
-  transcribe: resolveSafeModel(process.env.GEMINI_TRANSCRIBE_MODEL, 'gemini-3.5-transcribe'),
+  transcribe: resolveSafeModel(process.env.GEMINI_TRANSCRIBE_MODEL, 'gemini-transcribe-1'),
   tts: resolveSafeModel(process.env.GEMINI_TTS_MODEL, 'gemini-3.8-flash-lite-tts'),
 } as const;
 
@@ -69,7 +69,7 @@ function getDecisionsClient(): GoogleGenAI {
 }
 
 /**
- * Dedicated v1beta client for Gemini Audio Transcription (gemini-3.5-transcribe)
+ * Dedicated v1beta client for Gemini Audio Transcription (gemini-transcribe-1)
  * and Speech Synthesis (gemini-3.8-flash-lite-tts).
  */
 function getAudioClient(): GoogleGenAI {
@@ -880,7 +880,7 @@ Behavioral laws:
 }
 
 /**
- * Server-side speech-to-text using gemini-3.5-transcribe on the dedicated v1beta audio client.
+ * Server-side speech-to-text using gemini-transcribe-1 on the dedicated v1beta audio client.
  */
 export async function transcribeAudioBase64(audioBase64: string, mimeType = 'audio/webm'): Promise<string> {
   const audioAi = getAudioClient();
