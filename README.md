@@ -93,4 +93,4 @@ armonia-os/
 
 Built newly between December 31, 2026, and January 10, 2027, by Ernesto Pablo Lana Ulloa as original work for **Build the future with the Gemini API**.
 
-**Disclosures**: Uses standard open-source packages (`react`, `react-dom`, `express`, `cors`, `dotenv`, `tailwindcss`, `lucide-react`, `vite`, `typescript`, `tsx`), the official `@google/genai` SDK, Google Maps Platform embed, browser Web Speech API, and open-licensed Creative Commons CC-BY animated films from the Blender Foundation (`Big Buck Bunny` and `Sintel`). Released under the MIT License.
+**Disclosures**: Initialized with the `google-gemini/aistudio-repository-template` starter template in Google AI Studio Build Mode. Uses standard open-source packages (`react`, `react-dom`, `express`, `cors`, `dotenv`, `tailwindcss`, `lucide-react`, `vite`, `typescript`, `tsx`), the official `@google/genai` SDK, Google Maps Platform, privacy-enhanced YouTube embeds, and open-licensed Creative Commons CC-BY animated films from the Blender Foundation (`Big Buck Bunny` and `Sintel`). Released under the MIT License.

@@ -26,15 +26,15 @@ Modern mobile operating systems force users to act as manual routers—hunting t
 
 ---
 
-## 3. Gemini API Write-Up *(~278 words — strictly within 150–300 word requirement)*
+## 3. Gemini API Write-Up *(252 words — strictly within 150–300 word requirement)*
 
 Armonía OS runs entirely on the Gemini API Free Tier through the official `@google/genai` TypeScript SDK (`^3.8.0`), with `GEMINI_API_KEY` isolated on a Node.js and Express backend deployed to Cloud Run on port 8080.
 
-Every user command enters a two-stage server-side pipeline. First, `gemini-decision-2` on the `v1beta` Decisions API (`decisions.create`) evaluates two batched questions with zero generated output tokens: classifying the command across six routes (`ephemeral_setting`, `foreground_summon`, `category_customization`, `maps_discovery`, `web_grounding`, or `service_action`) and estimating whether deeper reasoning is needed. High-confidence device settings and summons resolve immediately without consuming generation tokens.
+Every user command enters a two-stage server-side pipeline. First, `gemini-decision-2` on the `v1beta` Decisions API (`decisions.create`) evaluates two batched questions with zero generated output tokens: classifying the command across routes (`ephemeral_setting`, `foreground_summon`, `category_customization`, `maps_discovery`, `web_grounding`, or `service_action`) and estimating whether deeper reasoning is needed. High-confidence settings and summons resolve immediately without generation tokens.
 
-Service actions, disambiguations, and follow-ups flow into the stateful `v1` Interactions API (`interactions.create`) with `store: true`, strict JSON schema outputs, and `previous_interaction_id` chaining across `gemini-3.5-flash-lite` and `gemini-helium` (`thinking_level: "minimal"`). Real-world queries invoke built-in Gemini Free-Tier tools: `google_search` grounding with clickable citations, `google_maps` grounding with geolocation and clickable Maps venue cards, and `url_context` for live webpages and public YouTube video summaries. Inside the 29-setting Settings Catalog, an explicit Smart Match control uses `gemini-embedding-2` (`embedContent`) with lazily cached vectors for semantic search. For voice, a dedicated `v1beta` audio client runs `gemini-transcribe-1` as a server-side speech-to-text fallback and `gemini-3.8-flash-lite-tts` to synthesize brief unary WAV confirmations. All server calls enforce exponential backoff with jitter on HTTP 429 and 503 responses.
+Service actions, disambiguations, and follow-ups flow into the stateful `v1` Interactions API (`interactions.create`) with `store: true`, strict JSON schema outputs, and `previous_interaction_id` chaining across `gemini-3.5-flash-lite` and `gemini-helium` (`thinking_level: "minimal"`). Real-world queries invoke built-in Gemini Free-Tier tools: `google_search` grounding with clickable citations, `google_maps` grounding with geolocation and clickable Maps venue cards, and `url_context` for live webpages and public YouTube video summaries. Inside the Settings Catalog, Smart Match uses `gemini-embedding-2` (`embedContent`) with lazily cached vectors for semantic search. For voice, a dedicated `v1beta` audio client runs `gemini-transcribe-1` for server-side speech-to-text and `gemini-3.8-flash-lite-tts` to synthesize brief unary WAV confirmations. All server calls enforce exponential backoff with jitter on HTTP 429 and 503 responses.
 
-Disclosures: Built newly between December 31, 2026, and January 10, 2027, using open-source packages (React, Vite, TypeScript, Tailwind CSS, Express, Lucide Icons), Google Maps Platform Embed (Place and Directions), privacy-enhanced YouTube embeds, browser Web Speech API, and Creative Commons CC-BY sample films from the Blender Foundation (Big Buck Bunny and Sintel).
+Disclosures: Initialized with the `google-gemini/aistudio-repository-template` starter template in Google AI Studio Build Mode and built newly between December 31, 2026, and January 10, 2027, using open-source packages (React, Vite, TypeScript, Tailwind CSS, Express, Lucide Icons), Google Maps Platform, privacy-enhanced YouTube embeds, and Creative Commons CC-BY sample films from the Blender Foundation (Big Buck Bunny and Sintel).
 
 ---
 
@@ -75,7 +75,7 @@ Disclosures: Built newly between December 31, 2026, and January 10, 2027, using 
   - *Voiceover*: "Contact affinities route messages silently with spoken confirmations from Gemini 3.8 Flash-Lite TTS, while visual tasks like watching a film open full-screen with zero chrome."
 - **1:15 – 1:30 (Closing & Architecture Summary)**
   - *Visual*: Return to the calm idle clock canvas.
-  - *Voiceover*: "All five Gemini models run securely server-side on the Free Tier with zero exposed keys. Try Armonía OS live at the link below."
+  - *Voiceover*: "All six Gemini models run securely server-side on the Free Tier with zero exposed keys. Try Armonía OS live at the link below."
 
 ---
 
@@ -83,8 +83,8 @@ Disclosures: Built newly between December 31, 2026, and January 10, 2027, using 
 
 > My entry for Build the future with the Gemini API: I built Armonía OS, a minimalist voice-and-text mobile OS concept that replaces app grids and settings menus with verb-driven intents, Gemini Decision 2 zero-token routing, stateful Interactions API memory, and Gemini 3.8 Flash-Lite TTS—running 100% on the Free Tier.
 >
-> Live demo: [PASTE YOUR PUBLIC CLOUD RUN / APP HOSTING URL]
-> Code: [PASTE YOUR PUBLIC GITHUB REPO URL]
+> Live demo: https://armonia-os.ai.studio/
+> Code: https://github.com/ernestolana/armonis-os-app
 
 *(Reminder: Per the Submission Guide, include the plain-English contest disclosure near the top and skip hashtags completely.)*
 

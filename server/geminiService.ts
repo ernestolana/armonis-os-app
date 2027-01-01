@@ -871,6 +871,7 @@ const OS_RESPONSE_SCHEMA = {
         mediaTitle: { type: 'string' },
         mediaStreamUrl: { type: 'string' },
       },
+      required: ['connectorId', 'categoryVerb', 'surfaceType', 'openInForeground', 'title', 'notificationText'],
     },
     ambiguityOptions: {
       type: 'array',
@@ -1288,9 +1289,10 @@ async function runMapsGroundedQuery(
         ? `${cleanUtterance}`
         : `${cleanUtterance} (Default reference area if no location specified: ${req.osContext.homeAddress})`,
       tools: [mapsTool],
+      generation_config: { thinking_level: 'minimal' },
       store: false,
     },
-    5500
+    12500
   );
 
   const places = extractMapsPlaces(interaction.steps);
@@ -1457,9 +1459,10 @@ async function runWebOrUrlGroundedQuery(
           'You are Armonía OS knowledge intelligence. Answer clearly and concisely in 2-4 plain sentences grounded in live web sources. No fluff, no preamble.',
         input: cleanUtterance,
         tools: [{ type: 'google_search' }],
+        generation_config: { thinking_level: 'minimal' },
         store: false,
       },
-      6000
+      12500
     );
 
     const sources = extractSearchCitations(interaction.steps);
@@ -1482,6 +1485,11 @@ async function runWebOrUrlGroundedQuery(
     };
   } catch (searchErr) {
     console.warn('[geminiService] Google Search grounding unavailable; using direct Gemini knowledge card:', searchErr);
+    const status = extractHttpStatus(searchErr);
+    const fallbackNotice =
+      status === 429
+        ? 'Live Google Search quota temporarily throttled — answered directly via Gemini 3.5 Flash-Lite.'
+        : 'Live web search timed out; answered directly via Gemini 3.5 Flash-Lite.';
     const fallbackInteraction = await createInteractionWithTimeout(
       ai,
       {
@@ -1491,7 +1499,7 @@ async function runWebOrUrlGroundedQuery(
         input: cleanUtterance,
         store: false,
       },
-      6000
+      8000
     );
     const summary = (fallbackInteraction.output_text || '').trim() || 'Unable to answer right now.';
     return {
@@ -1506,7 +1514,7 @@ async function runWebOrUrlGroundedQuery(
         kind: 'search',
         title: cleanUtterance,
         summary,
-        fallbackNotice: 'Live Google Search quota temporarily throttled — answered directly via Gemini 3.5 Flash-Lite.',
+        fallbackNotice,
         sources: [
           {
             title: `Search "${cleanUtterance}" on Google`,
@@ -2109,31 +2117,51 @@ export async function analyzeCameraVision(req: VisionAnalysisRequest): Promise<V
 
 /**
  * Server-side speech-to-text using gemini-transcribe-1 on the dedicated v1beta audio client.
+ * Uses clean audio-only input with transcription_config custom_vocabulary and falls back to plain audio-only input if rejected.
  */
 export async function transcribeAudioBase64(audioBase64: string, mimeType = 'audio/webm'): Promise<string> {
   const audioAi = getAudioClient();
-  const interaction = await withRetryBackoff(() =>
-    createInteractionWithTimeout(
-      audioAi,
-      {
-        model: FREE_TIER_MODELS.transcribe,
-        input: [
-          {
-            type: 'audio',
-            data: audioBase64,
-            mime_type: mimeType,
+  const audioInput = [
+    {
+      type: 'audio',
+      data: audioBase64,
+      mime_type: mimeType,
+    },
+  ];
+
+  try {
+    const interaction = await withRetryBackoff(() =>
+      createInteractionWithTimeout(
+        audioAi,
+        {
+          model: FREE_TIER_MODELS.transcribe,
+          input: audioInput,
+          generation_config: {
+            transcription_config: {
+              custom_vocabulary: ['Armonía', 'VeloRide', 'RouteFlow', 'PulseChat', 'FocusNotes', 'CineStream'],
+            },
           },
-          {
-            type: 'text',
-            text: 'Transcribe the spoken user command accurately in English. Preserve Armonía if spoken. Output only the transcript.',
-          },
-        ],
-        store: false,
-      },
-      12000
-    )
-  );
-  return (interaction.output_text || '').trim();
+          store: false,
+        },
+        12000
+      )
+    );
+    return (interaction.output_text || '').trim();
+  } catch (err) {
+    console.warn('[geminiService] Transcribe 1 with transcription_config failed; retrying with plain audio-only input:', err);
+    const fallbackInteraction = await withRetryBackoff(() =>
+      createInteractionWithTimeout(
+        audioAi,
+        {
+          model: FREE_TIER_MODELS.transcribe,
+          input: audioInput,
+          store: false,
+        },
+        12000
+      )
+    );
+    return (fallbackInteraction.output_text || '').trim();
+  }
 }
 
 /**

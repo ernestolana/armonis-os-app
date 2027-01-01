@@ -52,6 +52,7 @@ interface EphemeralSettingHUDProps {
   settings: OSSettingsState;
   battery: BatteryTelemetry;
   wakeLockActive: boolean;
+  isOverlayOpen?: boolean;
   onRefreshTimer: (kind: OSSettingKey) => void;
   onApplyMutation: (mutation: EphemeralSettingMutation, ambientGradient?: string) => void;
   onOpenCatalog: () => void;
@@ -62,6 +63,7 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
   settings,
   battery,
   wakeLockActive,
+  isOverlayOpen = false,
   onRefreshTimer,
   onApplyMutation,
   onOpenCatalog,
@@ -103,7 +105,11 @@ export const EphemeralSettingHUD: React.FC<EphemeralSettingHUDProps> = ({
   return (
     <div
       onPointerDown={() => onRefreshTimer(hudKind)}
-      className="fixed top-0 left-0 right-0 z-50 bg-gradient-to-b from-[#0b0e18]/92 via-[#0b0e18]/65 to-transparent backdrop-blur-md pt-[max(1rem,env(safe-area-inset-top))] pb-6 px-6 animate-fade-up"
+      className={
+        isOverlayOpen
+          ? 'fixed bottom-0 left-0 right-0 z-50 bg-gradient-to-t from-[#0b0e18]/95 via-[#0b0e18]/75 to-transparent backdrop-blur-md pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-6 px-6 animate-fade-up'
+          : 'fixed top-0 left-0 right-0 z-50 bg-gradient-to-b from-[#0b0e18]/92 via-[#0b0e18]/65 to-transparent backdrop-blur-md pt-[max(1rem,env(safe-area-inset-top))] pb-6 px-6 animate-fade-up'
+      }
     >
       <div className="max-w-[440px] mx-auto">
       {/* Volume */}

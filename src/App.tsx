@@ -287,23 +287,46 @@ export default function App() {
   );
 
   const spawnOrUpdateTask = useCallback(
-    (action: ServiceExecutionDirective) => {
-      const connector = connectors.find((c) => c.id === action.connectorId);
+    (action: ServiceExecutionDirective, connectorsOverride?: ConnectorProfile[]) => {
+      const activeConnectors = connectorsOverride ?? connectors;
+      const connector = activeConnectors.find((c) => c.id === action.connectorId);
       const id = `task-${action.connectorId}-${Date.now()}`;
+      const destinationValue = action.destination?.trim() || DEFAULT_HOME_ADDRESS;
+      const mediaTitleValue = action.mediaTitle?.trim() || DEFAULT_MEDIA_CATALOG[0].title;
+      const recipientNameValue = action.recipientName?.trim() || '';
+      const messageBodyValue = action.messageBody?.trim() || '';
+
+      let fallbackTitle = connector?.name || action.connectorId || 'Service';
+      let fallbackStatusText = `${fallbackTitle} • Active`;
+
+      if (action.surfaceType === 'message') {
+        fallbackTitle = `Message to ${recipientNameValue || 'Contact'}`;
+        fallbackStatusText = `${recipientNameValue ? `${recipientNameValue}: ` : ''}${messageBodyValue || 'Sent in background'}`;
+      } else if (action.surfaceType === 'ride' || action.surfaceType === 'map') {
+        fallbackTitle = `Heading to ${destinationValue}`;
+        fallbackStatusText = destinationValue;
+      } else if (action.surfaceType === 'video') {
+        fallbackTitle = mediaTitleValue;
+        fallbackStatusText = `Playing ${mediaTitleValue}`;
+      }
+
+      const resolvedTitle = action.title?.trim() || fallbackTitle;
+      const resolvedStatusText = action.notificationText?.trim() || fallbackStatusText;
+
       const newTask: BackgroundTask = {
         id,
         connectorId: action.connectorId,
         serviceName: connector?.name || action.connectorId,
         categoryVerb: action.categoryVerb || 'Do',
-        title: action.title,
-        statusText: action.notificationText,
+        title: resolvedTitle,
+        statusText: resolvedStatusText,
         surfaceType: action.surfaceType,
         payload: {
-          destination: action.destination || DEFAULT_HOME_ADDRESS,
+          destination: destinationValue,
           mapMode: action.mapMode || 'place',
-          recipientName: action.recipientName || '',
-          messageBody: action.messageBody || '',
-          mediaTitle: action.mediaTitle || DEFAULT_MEDIA_CATALOG[0].title,
+          recipientName: recipientNameValue,
+          messageBody: messageBodyValue,
+          mediaTitle: mediaTitleValue,
           mediaStreamUrl: sanitizeMediaStreamUrl(action.mediaStreamUrl),
         },
         startedAt: Date.now(),
@@ -325,7 +348,14 @@ export default function App() {
   );
 
   const executePromptRef = useRef<
-    (utterance: string, opts?: { keepCurrentOverlay?: boolean }) => Promise<void>
+    (
+      utterance: string,
+      opts?: {
+        keepCurrentOverlay?: boolean;
+        connectorsOverride?: ConnectorProfile[];
+        resetInteractionChain?: boolean;
+      }
+    ) => Promise<void>
   >(async () => {});
   const overlayRef = useRef<ActiveOverlay>(overlay);
   const previousOverlayRef = useRef<ActiveOverlay>('none');
@@ -419,7 +449,13 @@ export default function App() {
   );
 
   const handleApplyResult = useCallback(
-    (res: OSInterpretationResult, originalUtterance: string, keepCurrentOverlay = false) => {
+    (
+      res: OSInterpretationResult,
+      originalUtterance: string,
+      keepCurrentOverlay = false,
+      connectorsOverride?: ConnectorProfile[]
+    ) => {
+      const activeConnectors = connectorsOverride ?? connectors;
       if (res.interactionId) setPreviousInteractionId(res.interactionId);
 
       const resolveValidOverlay = (candidate: ActiveOverlay): ActiveOverlay => {
@@ -663,6 +699,9 @@ export default function App() {
         setAmbiguityPrompt(promptText);
         setAmbiguityOptions(res.ambiguityOptions);
         setOverlay('ambiguity');
+        if (settings.voiceReplies) {
+          void speakBrief(promptText);
+        }
         return;
       }
 
@@ -670,14 +709,14 @@ export default function App() {
       if (res.intentType === 'direct_service_execution' && res.serviceAction) {
         keyboardOriginOverlayRef.current = 'none';
         setBriefStatusReply('');
-        const targetConn = connectors.find((c) => c.id === res.serviceAction?.connectorId);
+        const targetConn = activeConnectors.find((c) => c.id === res.serviceAction?.connectorId);
         if (targetConn && !targetConn.connected) {
           setPendingAuthConnector(targetConn);
           setPendingUtteranceAfterAuth(originalUtterance);
           setOverlay('auth_modal');
           return;
         }
-        spawnOrUpdateTask(res.serviceAction);
+        spawnOrUpdateTask(res.serviceAction, activeConnectors);
         return;
       }
 
@@ -735,13 +774,16 @@ export default function App() {
         setBriefStatusReply('');
         setGroundedResult(res.groundedResponse);
         setOverlay('grounded_result');
+        if (settings.voiceReplies && res.spokenReply?.trim()) {
+          void speakBrief(res.spokenReply.trim());
+        }
         return;
       }
 
       if (res.intentType === 'connector_auth' && res.targetAuthConnectorId) {
         keyboardOriginOverlayRef.current = 'none';
         setBriefStatusReply('');
-        const conn = connectors.find((c) => c.id === res.targetAuthConnectorId);
+        const conn = activeConnectors.find((c) => c.id === res.targetAuthConnectorId);
         if (conn) {
           setPendingAuthConnector(conn);
           setPendingUtteranceAfterAuth(originalUtterance);
@@ -752,7 +794,11 @@ export default function App() {
 
       // Pure informational / clarifying response when no direct action was returned
       if (res.spokenReply?.trim()) {
-        setBriefStatusReply(res.spokenReply.trim());
+        const replyText = res.spokenReply.trim();
+        setBriefStatusReply(replyText);
+        if (settings.voiceReplies) {
+          void speakBrief(replyText);
+        }
         window.setTimeout(() => setBriefStatusReply(''), 5500);
       } else {
         setBriefStatusReply('');
@@ -771,16 +817,29 @@ export default function App() {
       groundedResult,
       pauseForManualEdit,
       pendingAuthConnector,
+      settings.voiceReplies,
       spawnOrUpdateTask,
+      speakBrief,
       triggerEphemeralHUD,
     ]
   );
 
   const executePrompt = useCallback(
-    async (utterance: string, opts?: { keepCurrentOverlay?: boolean }) => {
+    async (
+      utterance: string,
+      opts?: {
+        keepCurrentOverlay?: boolean;
+        connectorsOverride?: ConnectorProfile[];
+        resetInteractionChain?: boolean;
+      }
+    ) => {
       const trimmed = utterance.trim();
       if (!trimmed) return;
       const keepCurrentOverlay = Boolean(opts?.keepCurrentOverlay);
+      const effectiveConnectors = opts?.connectorsOverride ?? connectors;
+      const effectivePreviousInteractionId = opts?.resetInteractionChain
+        ? undefined
+        : previousInteractionId;
 
       cancelCapture();
       abortInFlightRequest();
@@ -804,7 +863,7 @@ export default function App() {
           signal: controller.signal,
           body: JSON.stringify({
             utterance: trimmed,
-            previousInteractionId,
+            previousInteractionId: effectivePreviousInteractionId,
             osContext: {
               volume,
               brightness,
@@ -815,7 +874,7 @@ export default function App() {
               userLocation: userLocation ?? undefined,
               homeAddress: DEFAULT_HOME_ADDRESS,
               categories,
-              connectors,
+              connectors: effectiveConnectors,
               contacts: DEFAULT_CONTACTS,
               activeTasks: backgroundTasks.map(({ id, connectorId, serviceName, title, surfaceType }) => ({
                 id,
@@ -837,7 +896,7 @@ export default function App() {
         }
         const data = (await response.json()) as OSInterpretationResult;
         if (mySeq !== requestSeqRef.current) return;
-        handleApplyResult(data, trimmed, keepCurrentOverlay);
+        handleApplyResult(data, trimmed, keepCurrentOverlay, effectiveConnectors);
       } catch (err: unknown) {
         if (mySeq !== requestSeqRef.current) return;
         if ((err as { name?: string })?.name === 'AbortError') {
@@ -1268,6 +1327,7 @@ export default function App() {
               settings={settings}
               battery={battery}
               wakeLockActive={wakeLockActive}
+              isOverlayOpen={overlay !== 'none'}
               onRefreshTimer={triggerEphemeralHUD}
               onApplyMutation={handleDirectSettingChange}
               onOpenCatalog={() => {
@@ -1283,8 +1343,8 @@ export default function App() {
               overlay === 'none' ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
           >
-            {/* Quiet Optional Home Top Strip (Completely invisible by default until battery or status indicators are enabled) */}
-            <div className="min-h-6 flex items-center justify-between px-1">
+            {/* Quiet Optional Home Top Strip (Hidden whenever any overlay is active so battery never overlaps X buttons) */}
+            <div className={`min-h-6 items-center justify-between px-1 ${overlay !== 'none' ? 'hidden' : 'flex'}`}>
               <div className="flex items-center gap-2.5 text-white/45">
                 {settings.showStatusIndicators && (
                   <>
@@ -2070,7 +2130,7 @@ export default function App() {
             launchDirective={cameraDirective}
             speechLanguage={settings.speechLanguage}
             onTriggerHaptic={triggerHaptic}
-            onSpeakText={speakBrief}
+            onSpeakText={(text) => speakBrief(text, { force: true })}
             onClose={() => {
               setCameraDirective(null);
               setOverlay('none');
@@ -2380,14 +2440,19 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   const nextAction = pendingUtteranceAfterAuth;
-                  setConnectors((prev) =>
-                    prev.map((c) => (c.id === pendingAuthConnector.id ? { ...c, connected: true } : c))
+                  const updatedConnectors = connectors.map((c) =>
+                    c.id === pendingAuthConnector.id ? { ...c, connected: true } : c
                   );
+                  setConnectors(updatedConnectors);
+                  setPreviousInteractionId(undefined);
                   setBriefStatusReply('');
                   setPendingAuthConnector(null);
                   setPendingUtteranceAfterAuth('');
                   if (nextAction) {
-                    void executePrompt(nextAction);
+                    void executePrompt(nextAction, {
+                      connectorsOverride: updatedConnectors,
+                      resetInteractionChain: true,
+                    });
                   } else {
                     setOverlay('none');
                   }

@@ -39,11 +39,10 @@ export function useVoiceEngine(options: {
     volume,
     speechPauseMs = SPEECH_PAUSE_SUBMIT_MS,
     speechLanguage = 'en-US',
-    voiceReplies: _voiceReplies = false,
+    voiceReplies = false,
     onFinalUtterance,
     onMicUnavailableFallback,
   } = options;
-  void _voiceReplies;
 
   const [isCapturingCommand, setIsCapturingCommand] = useState(false);
   const [isAmbientCapture, setIsAmbientCapture] = useState(false);
@@ -534,10 +533,10 @@ export function useVoiceEngine(options: {
     };
   }, [stopAllCapture]);
 
-  // Explicit read-aloud helper (only invoked when user intentionally taps a Read Aloud speaker icon)
+  // Brief voice reply helper: honors Spoken Clarifications toggle (silent by default) and supports force=true for explicit Read Aloud clicks
   const speakBrief = useCallback(
-    async (text: string) => {
-      if (!text || volume <= 0) return;
+    async (text: string, speakOptions?: { force?: boolean }) => {
+      if (!text || volume <= 0 || (!speakOptions?.force && !voiceReplies)) return;
 
       const elapsedSinceMicRelease = Date.now() - lastMicReleaseTimeRef.current;
       if (elapsedSinceMicRelease < 240) {
@@ -583,7 +582,7 @@ export function useVoiceEngine(options: {
         }
       }
     },
-    [volume]
+    [voiceReplies, volume]
   );
 
   return {

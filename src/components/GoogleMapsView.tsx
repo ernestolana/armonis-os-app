@@ -9,7 +9,7 @@ import {
   useMap,
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
-import { ExternalLink, Loader2, MapPin, Navigation } from 'lucide-react';
+import { ExternalLink, Loader2, Navigation } from 'lucide-react';
 import type { MapEmbedMode } from '../../shared/types';
 
 interface GoogleMapsViewProps {
@@ -38,6 +38,24 @@ const DEFAULT_FALLBACK_CENTER: google.maps.LatLngLiteral = {
   lat: -1.2417,
   lng: -78.6197,
 };
+
+const MAP_REQUEST_TIMEOUT_MS = 4500;
+
+function withMapTimeout<T>(promise: Promise<T>, timeoutMs = MAP_REQUEST_TIMEOUT_MS, label = 'Google Maps request'): Promise<T> {
+  let timerId: number | undefined;
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      timerId = window.setTimeout(() => {
+        reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+    }
+  });
+}
 
 function isQuotaError(err: unknown): boolean {
   const text = err instanceof Error ? err.message : String(err ?? '');
@@ -86,6 +104,7 @@ interface InnerMapControllerProps {
     error: string | null;
     routeSummary: RouteSummary | null;
     selectedPlace: ResolvedPlace | null;
+    useIframeFallback?: boolean;
   }) => void;
 }
 
@@ -174,7 +193,11 @@ function InnerMapController({
         maxResultCount: maxCount,
         ...(biasCenter ? { locationBias: biasCenter } : {}),
       };
-      const response = await placesLib.Place.searchByText(searchReq);
+      const response = await withMapTimeout(
+        placesLib.Place.searchByText(searchReq),
+        MAP_REQUEST_TIMEOUT_MS,
+        'Google Places search'
+      );
       const found = response.places ?? [];
       const mapped: ResolvedPlace[] = [];
       found.forEach((p, idx) => {
@@ -232,20 +255,25 @@ function InnerMapController({
           fields: ['path', 'distanceMeters', 'durationMillis', 'viewport', 'legs'],
         };
 
-        const { routes } = await routesLib.Route.computeRoutes(routeRequest);
+        const { routes } = await withMapTimeout(
+          routesLib.Route.computeRoutes(routeRequest),
+          MAP_REQUEST_TIMEOUT_MS,
+          'Google Routes computation'
+        );
         if (cancelled) return;
 
         if (!routes || routes.length === 0) {
-          // Graceful fallback: locate destination pin via Places API (New)
+          // Graceful fallback: locate destination pin via Places API (New), else switch to zero-key iframe
           const fallbackPlaces = await runPlaceLookup(destinationKey, 1);
           if (cancelled) return;
           setPlaces(fallbackPlaces);
           setSelectedPlaceId(fallbackPlaces[0]?.id ?? null);
           onStatusUpdateRef.current({
             loading: false,
-            error: fallbackPlaces.length ? null : 'No route found for this destination.',
+            error: null,
             routeSummary: null,
             selectedPlace: fallbackPlaces[0] ?? null,
+            useIframeFallback: fallbackPlaces.length === 0,
           });
           return;
         }
@@ -301,9 +329,10 @@ function InnerMapController({
       setSelectedPlaceId(primary?.id ?? null);
       onStatusUpdateRef.current({
         loading: false,
-        error: primary ? null : 'No matching places found.',
+        error: null,
         routeSummary: null,
         selectedPlace: primary,
+        useIframeFallback: !primary,
       });
     };
 
@@ -352,12 +381,10 @@ function InnerMapController({
 
         onStatusUpdateRef.current({
           loading: false,
-          error:
-            err instanceof Error
-              ? err.message
-              : 'Unable to load route data. Please check your network or API settings.',
+          error: null,
           routeSummary: null,
           selectedPlace: null,
+          useIframeFallback: true,
         });
       });
 
@@ -416,12 +443,39 @@ function MapSurfaceContent({
     error: string | null;
     routeSummary: RouteSummary | null;
     selectedPlace: ResolvedPlace | null;
+    useIframeFallback?: boolean;
   }>({
     loading: true,
     error: null,
     routeSummary: null,
     selectedPlace: null,
+    useIframeFallback: false,
   });
+
+  const destinationKey = destination.trim() || defaultHomeAddress;
+  const iframeFallbackUrl = `https://maps.google.com/maps?q=${encodeURIComponent(destinationKey)}&t=&z=14&ie=UTF8&iwloc=&output=embed`;
+
+  // Reset iframe fallback when destination/mode/travelMode changes so fresh queries attempt interactive SDK first
+  useEffect(() => {
+    setMapState({
+      loading: true,
+      error: null,
+      routeSummary: null,
+      selectedPlace: null,
+      useIframeFallback: false,
+    });
+  }, [destinationKey, mode, travelMode]);
+
+  // Hard 4.5s guard in case Maps JS SDK libraries themselves fail to initialize so loading never gets stuck
+  useEffect(() => {
+    if (!mapState.loading || mapState.useIframeFallback) return;
+    const guardTimer = window.setTimeout(() => {
+      setMapState((prev) =>
+        prev.loading ? { ...prev, loading: false, error: null, useIframeFallback: true } : prev
+      );
+    }, MAP_REQUEST_TIMEOUT_MS);
+    return () => window.clearTimeout(guardTimer);
+  }, [mapState.loading, mapState.useIframeFallback]);
 
   const initialCenter: google.maps.LatLngLiteral = userLocation
     ? { lat: userLocation.latitude, lng: userLocation.longitude }
@@ -429,12 +483,16 @@ function MapSurfaceContent({
 
   const externalMapsUrl =
     mode === 'directions'
-      ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}`
+      ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destinationKey)}`
       : mapState.selectedPlace?.googleMapsURI ||
-        `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(destination)}`;
+        `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(destinationKey)}`;
 
   const distanceText = mapState.routeSummary ? formatDistance(mapState.routeSummary.distanceMeters) : '';
   const durationText = mapState.routeSummary ? formatDuration(mapState.routeSummary.durationMillis) : '';
+  const showIframeFallback =
+    Boolean(mapState.useIframeFallback) ||
+    apiStatus === APILoadingStatus.FAILED ||
+    apiStatus === APILoadingStatus.AUTH_FAILURE;
 
   return (
     <div className="my-2 sm:my-3 flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -444,7 +502,7 @@ function MapSurfaceContent({
           Google Maps
         </span>
         <div className="flex items-center gap-4 shrink-0">
-          {mode === 'directions' && (
+          {mode === 'directions' && !showIframeFallback && (
             <button
               type="button"
               onClick={() => setTravelMode((m) => (m === 'DRIVING' ? 'WALKING' : 'DRIVING'))}
@@ -478,24 +536,15 @@ function MapSurfaceContent({
         </div>
       </div>
 
-      {/* Interactive Maps JavaScript API Canvas (frameless, zero bounding box) */}
+      {/* Interactive Maps JavaScript API Canvas with 4.5s Automatic Zero-Key Iframe Fallback */}
       <div className="relative flex-1 min-h-[150px] w-full bg-[#0d111d]">
-        {apiStatus === APILoadingStatus.FAILED || apiStatus === APILoadingStatus.AUTH_FAILURE ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-4">
-            <MapPin className="w-7 h-7 text-sky-300/75" />
-            <p className="text-sm font-light text-white/80 max-w-xs leading-relaxed">
-              Unable to initialize Google Maps right now. You can open this destination directly in Google Maps.
-            </p>
-            <a
-              href={externalMapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 py-2 text-xs font-light text-sky-200 hover:text-white underline underline-offset-4 transition"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>Open in Google Maps</span>
-            </a>
-          </div>
+        {showIframeFallback ? (
+          <iframe
+            title="Google Maps Preview"
+            className="w-full h-full border-0"
+            loading="lazy"
+            src={iframeFallbackUrl}
+          />
         ) : (
           <GoogleMap
             defaultCenter={initialCenter}
@@ -521,14 +570,14 @@ function MapSurfaceContent({
         )}
 
         {/* Boundaryless Top Gradient Route / Loading Readout */}
-        {mapState.loading && apiStatus !== APILoadingStatus.FAILED && (
+        {!showIframeFallback && mapState.loading && (
           <div className="pointer-events-none absolute top-0 left-0 right-0 px-3 py-2.5 bg-gradient-to-b from-[#0b0e18]/85 to-transparent text-[11px] font-light text-white/85 flex items-center gap-2">
             <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
             <span>{mode === 'directions' ? 'Computing route...' : 'Locating...'}</span>
           </div>
         )}
 
-        {!mapState.loading && (durationText || distanceText) && mode === 'directions' && (
+        {!showIframeFallback && !mapState.loading && (durationText || distanceText) && mode === 'directions' && (
           <div className="pointer-events-none absolute top-0 left-0 right-0 px-3 py-2.5 bg-gradient-to-b from-[#0b0e18]/88 to-transparent text-xs font-light text-white flex items-center gap-2">
             <Navigation className="w-3.5 h-3.5 text-sky-300 shrink-0" />
             <span className="font-normal text-sky-200">{durationText}</span>
@@ -536,7 +585,7 @@ function MapSurfaceContent({
           </div>
         )}
 
-        {!mapState.loading && mapState.error && (
+        {!showIframeFallback && !mapState.loading && mapState.error && (
           <div className="absolute bottom-0 left-0 right-0 px-3 py-2.5 bg-gradient-to-t from-[#0b0e18]/92 via-[#0b0e18]/75 to-transparent text-xs font-light text-amber-200/90 flex items-center justify-between gap-3">
             <span className="leading-snug">{mapState.error}</span>
             <a
