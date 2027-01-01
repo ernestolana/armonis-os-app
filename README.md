@@ -1,6 +1,7 @@
 # Armonía OS
 
-**Live App:** [https://armonia-os.ai.studio/](https://armonia-os.ai.studio/) · **Demo Video:** [https://youtu.be/Ua7v2pC66jY](https://youtu.be/Ua7v2pC66jY)
+**Live App:** [https://armonia-os.ai.studio/](https://armonia-os.ai.studio/) (use a mobile device for the best experience) 
+**Demo Video:** [https://youtu.be/Ua7v2pC66jY](https://youtu.be/Ua7v2pC66jY)
 
 Armonía OS is an experimental, verb-driven Progressive Web OS built as a full-stack application for **Build the future with the Gemini API (New Year Virtual Hackathon)**. Instead of presenting grids of isolated application icons or nested settings menus, Armonía OS organizes mobile and desktop computing around human intent, customizable verbs, stateful conversation memory, and invisible background service connectors.
 
