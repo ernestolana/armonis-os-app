@@ -47,7 +47,8 @@ armonia-os/
 ├── .env.example                        # 8-model Free-Tier environment template
 ├── SUBMISSION.md                       # Competition submission copy, demo script, and checklist
 ├── docs/
-│   └── Armonia_OS_User_Manual.pdf      # Comprehensive 15-page User Manual & Operating Guide (PDF)
+│   ├── Armonia_OS_User_Manual.pdf      # Comprehensive 15-page User Manual & Operating Guide (PDF)
+│   └── screenshots/                    # Live-captured UI & integration showcase screenshots (9 PNGs)
 ├── public/
 │   ├── manifest.json                   # Installable PWA manifest + Web Share Target (/share-target)
 │   └── sw.js                           # Offline shell cache & share-target handler
@@ -118,3 +119,81 @@ armonia-os/
 Built newly between December 31, 2026, and January 10, 2027, by Ernesto Pablo Lana Ulloa as original work for **Build the future with the Gemini API**.
 
 **Disclosures**: Initialized with the `google-gemini/aistudio-repository-template` starter template in Google AI Studio Build Mode. Uses standard open-source packages (`react`, `react-dom`, `express`, `cors`, `dotenv`, `tailwindcss`, `lucide-react`, `vite`, `typescript`, `tsx`), the official `@google/genai` SDK, Google Maps Platform, optional Google Identity Services OAuth 2.0, privacy-enhanced YouTube embeds, and open-licensed Creative Commons CC-BY animated films from the Blender Foundation (`Big Buck Bunny` and `Sintel`). Released under the MIT License.
+
+## Limitations and Future Work
+
+### Current Limitations
+
+- **Web & PWA Sandbox Boundaries**: Because Armonía OS currently runs as an installable Progressive Web App inside the browser sandbox, hardware-level controls (such as Wi-Fi, Bluetooth, Airplane Mode, cellular radios, and native display backlight) operate as reactive Web OS state and visual canvas filters rather than low-level kernel hardware drivers.
+- **Sandboxed Third-Party Connectors**: While Google Maps Platform (live Place & Directions embeds) and opt-in Google Workspace OAuth 2.0 (Calendar, Gmail, Tasks, Drive) connect to live Google services, third-party consumer actions such as ride-hailing, private messaging, and cinema playback currently run through trademark-safe sandboxed connectors.
+- **Browser Media & Platform Constraints**: Desktop screen sharing (`getDisplayMedia`) for the Live Visual Co-Pilot is supported only on desktop browsers; mobile browsers automatically use the 1-FPS Camera Lens stream. On-device Web Speech recognition availability also varies by browser engine, falling back seamlessly to server-side `gemini-transcribe-1` audio capture.
+- **Free-Tier Quotas & Ephemeral Server State**: Running 100% on the Gemini API Free Tier entails daily rate limits on real-time Live WebSocket sessions (mitigated automatically by turn-by-turn fallback modes and zero-token `gemini-decision-2` routing). In addition, background daemon jobs and server response caches are currently held in server memory and reset on container restart.
+
+### Future Work
+
+The long-term vision is to evolve **Armonía into a true operating system** with native system-level capabilities and **deep, seamless integrations with common and mainstream apps**—spanning messaging, navigation, ride-hailing, productivity suites, media streaming, personal finance, and smart-home ecosystems—while **strictly maintaining Armonía's simple, calm, borderless, and intuitive intent-first interface**.
+
+Key planned milestones toward that goal include:
+
+- **Native OS Kernel & Hardware Layer**: Packaging Armonía beyond the browser sandbox (via native mobile/desktop runtimes or a dedicated Linux/Android-based shell) to provide real system control over radios, notifications, audio routing, power management, and inter-process multitasking.
+- **Mainstream App Integration Fabric**: Building a standardized, user-consented connector and OAuth/MCP bridge so everyday mainstream apps (WhatsApp, Spotify, Uber, Slack, Notion, Apple/Google ecosystems, and banking/calendar tools) execute invisibly behind Armonía's customizable verb taxonomy without reintroducing cluttered home-screen icon grids.
+- **Persistent Encrypted Memory & Sync**: Adding opt-in end-to-end encrypted persistence for the Personal Memory Vault, custom verb profiles, and long-running Cloud Kernel Daemons across devices.
+- **Hybrid On-Device Intelligence**: Pairing Gemini cloud reasoning with local on-device models for instant offline voice transcription, private local vision analysis, and sub-second intent routing even without network connectivity.
+
+## Feature Showcase
+
+The screenshots below were captured directly from the live running Armonía OS interface, highlighting its borderless design, Google Maps integration, Python quantitative engine, Dual-Mode Workspace Fabric, semantic Memory Vault, adaptive WCAG 2.1 theming, and 8-model Free-Tier Kernel Telemetry.
+
+<table align="center">
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/01-home-canvas.png" alt="Armonía OS Minimalist Home Canvas" width="240" /><br />
+      <strong>Calm Home Canvas</strong><br />
+      <sub>Borderless obsidian idle screen with time, date, and the single translucent Armonía orbital trigger.</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/02-listening-intents.png" alt="Tap-to-Listen and Edit Intent View" width="240" /><br />
+      <strong>Intent Input &amp; Quick Prompts</strong><br />
+      <sub>Tap-to-edit intent view with flagship 1-tap commands, borderless keyboard, and direct access to Verbs.</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/03-google-maps.png" alt="Live Google Maps Platform Integration" width="240" /><br />
+      <strong>Google Maps Integration</strong><br />
+      <sub>Live interactive Google Maps Platform Place &amp; Directions view with background multitasking and route handoff.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/04-python-compute.png" alt="Python Code Execution Quantitative Utility" width="240" /><br />
+      <strong>Python Quantitative Utility</strong><br />
+      <sub>Verified <code>code_execution</code> dinner bill split with itemized breakdown, memory save, and 1-tap messaging handoff.</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/05-workspace-fabric.png" alt="Dual-Mode Google Workspace Fabric" width="240" /><br />
+      <strong>Dual-Mode Workspace Fabric</strong><br />
+      <sub>Zero-login Digital Twin (Agenda, Mail, Tasks, Briefs) with opt-in live Google Account OAuth 2.0 sync.</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/07-memory-vault.png" alt="Semantic Personal Memory Vault" width="240" /><br />
+      <strong>Personal Memory Vault</strong><br />
+      <sub>Grounded semantic recall powered by <code>gemini-embedding-2</code> answering flight gate and credential queries instantly.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/08-verb-categories.png" alt="Customizable Verb Taxonomy" width="240" /><br />
+      <strong>Verb-Oriented Taxonomy</strong><br />
+      <sub>Intent exploration organized by human verbs (Connect, Move, Do, Watch, Create, Learn, Plan) instead of app icons.</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/09-adaptive-light-theme.png" alt="Adaptive WCAG 2.1 Light Theme" width="240" /><br />
+      <strong>Adaptive Light Theme</strong><br />
+      <sub>Automatic WCAG 2.1 relative luminance contrast switching with ephemeral canvas color swatches.</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/06-kernel-telemetry.png" alt="8-Model Free-Tier Kernel Telemetry" width="240" /><br />
+      <strong>8-Model Kernel Telemetry</strong><br />
+      <sub>Voice-summoned inspector showing live latencies, zero-token Decision 2 savings, and Privacy Shield redactions.</sub>
+    </td>
+  </tr>
+</table>
