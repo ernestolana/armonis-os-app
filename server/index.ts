@@ -6,13 +6,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   FREE_TIER_MODELS,
+  analyzeCameraVision,
   extractHttpStatus,
   interpretOSCommand,
   semanticSearchSettings,
   synthesizeBriefSpeech,
   transcribeAudioBase64,
 } from './geminiService.js';
-import type { OSInterpretRequest } from '../shared/types.js';
+import type { OSInterpretRequest, VisionAnalysisMode, VisionFrameInput } from '../shared/types.js';
 
 const app = express();
 const isProduction = process.env.NODE_ENV === 'production';
@@ -21,6 +22,7 @@ const PORT = Number(process.env.PORT) || (isProduction ? 8080 : 3000);
 const MAX_UTTERANCE_CHARS = 1000;
 const MAX_TTS_CHARS = 400;
 const MAX_AUDIO_BASE64_CHARS = 6_000_000;
+const MAX_IMAGE_BASE64_CHARS = 5_000_000;
 const INTERACTION_ID_REGEX = /^[A-Za-z0-9._-]{1,160}$/;
 const ALLOWED_AUDIO_MIMES = new Set([
   'audio/webm',
@@ -30,9 +32,18 @@ const ALLOWED_AUDIO_MIMES = new Set([
   'audio/wav',
   'audio/ogg',
 ]);
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_VISION_MODES = new Set<VisionAnalysisMode>([
+  'ask',
+  'describe',
+  'translate',
+  'ocr',
+  'identify',
+  'scan',
+]);
 
 app.use(cors());
-app.use(express.json({ limit: '8mb' }));
+app.use(express.json({ limit: '16mb' }));
 
 function resolveErrorStatus(err: unknown): number {
   const status = extractHttpStatus(err);
@@ -169,6 +180,62 @@ app.post('/api/os/semantic-search', async (req, res) => {
     const message = err instanceof Error ? err.message : 'Semantic search failed';
     console.error('[/api/os/semantic-search] Error:', message);
     res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/os/vision', async (req, res) => {
+  try {
+    const body = (req.body || {}) as {
+      mode?: unknown;
+      frames?: unknown;
+      question?: unknown;
+      targetLanguage?: unknown;
+      previousAnswer?: unknown;
+    };
+
+    const mode = typeof body.mode === 'string' && ALLOWED_VISION_MODES.has(body.mode as VisionAnalysisMode)
+      ? (body.mode as VisionAnalysisMode)
+      : 'describe';
+
+    if (!Array.isArray(body.frames) || body.frames.length === 0 || body.frames.length > 4) {
+      res.status(400).json({ error: 'Provide between 1 and 4 image frames.' });
+      return;
+    }
+
+    const sanitizedFrames: VisionFrameInput[] = [];
+    for (const rawFrame of body.frames) {
+      const f = rawFrame as { imageBase64?: unknown; mimeType?: unknown };
+      if (typeof f?.imageBase64 !== 'string' || f.imageBase64.length < 32 || f.imageBase64.length > MAX_IMAGE_BASE64_CHARS) {
+        res.status(400).json({ error: 'Invalid or oversized image frame.' });
+        return;
+      }
+      const rawMime = typeof f.mimeType === 'string' ? f.mimeType.split(';')[0].trim().toLowerCase() : 'image/jpeg';
+      const safeMime = ALLOWED_IMAGE_MIMES.has(rawMime) ? rawMime : 'image/jpeg';
+      sanitizedFrames.push({ imageBase64: f.imageBase64, mimeType: safeMime });
+    }
+
+    const question =
+      typeof body.question === 'string' ? body.question.trim().slice(0, 500) : undefined;
+    const targetLanguage =
+      typeof body.targetLanguage === 'string' ? body.targetLanguage.trim().slice(0, 40) : undefined;
+    const previousAnswer =
+      typeof body.previousAnswer === 'string' ? body.previousAnswer.trim().slice(0, 400) : undefined;
+
+    const analysis = await analyzeCameraVision({
+      mode,
+      frames: sanitizedFrames,
+      question,
+      targetLanguage,
+      previousAnswer,
+    });
+    res.json(analysis);
+  } catch (err: unknown) {
+    const status = resolveErrorStatus(err);
+    const message = err instanceof Error ? err.message : 'Vision analysis failed';
+    console.error('[/api/os/vision] Error:', message);
+    res.status(status).json({
+      error: status === 429 ? 'Gemini vision rate limit reached. Please retry in a moment.' : message,
+    });
   }
 });
 

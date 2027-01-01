@@ -1,11 +1,15 @@
 import { GoogleGenAI } from '@google/genai';
 import type {
+  CameraFacingMode,
+  CameraLaunchMode,
   GroundedPlaceResult,
   GroundedSourceLink,
   OSInterpretRequest,
   OSInterpretationResult,
   OSSettingKey,
   SemanticSettingMatch,
+  VisionAnalysisRequest,
+  VisionAnalysisResponse,
   YouTubeVideoOption,
 } from '../shared/types.js';
 import { ALL_SETTING_KEYS, OS_SETTINGS_CATALOG } from '../shared/settingsCatalog.js';
@@ -162,6 +166,7 @@ interface DecisionRoutingResult {
     | 'category_customization'
     | 'maps_discovery'
     | 'youtube_media'
+    | 'camera_vision'
     | 'web_grounding'
     | 'service_action';
   confidence: number;
@@ -327,6 +332,8 @@ async function classifyWithDecision2(
                 'Discovering local real-world places, nearby restaurants, cafes, pharmacies, parks, hotels, or venue recommendations (NOT "I want to go home" or hailing a ride).',
               youtube_media:
                 'Searching for, playing, or watching a video, music stream, tutorial, or channel on YouTube (NOT local demo films Blue Forest Tales or Cosmos Odyssey).',
+              camera_vision:
+                'Opening the camera, taking a photo or selfie, recording a video, switching main/selfie camera, live translating text via camera, scanning a document/receipt/sign, or asking what is in front of the camera.',
               web_grounding:
                 'Asking factual knowledge questions, current news, live weather, science explanations, or summarizing a public web URL.',
               service_action:
@@ -363,6 +370,7 @@ async function classifyWithDecision2(
     routeAnswer.choice === 'category_customization' ||
     routeAnswer.choice === 'maps_discovery' ||
     routeAnswer.choice === 'youtube_media' ||
+    routeAnswer.choice === 'camera_vision' ||
     routeAnswer.choice === 'web_grounding' ||
     routeAnswer.choice === 'service_action'
       ? routeAnswer.choice
@@ -1529,6 +1537,12 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
     return directMapsNav;
   }
 
+  // Instant fast-path for camera, photo, selfie, video recording, live image translation, and visual lens commands
+  const directCamera = tryExtractCameraCommand(cleanUtterance, decision);
+  if (directCamera) {
+    return directCamera;
+  }
+
   // Explicit YouTube voice/text search ("Play lofi hip hop on YouTube", "Search YouTube for ...")
   const explicitYouTubeQuery = extractYouTubeSearchQuery(cleanUtterance);
   if (explicitYouTubeQuery) {
@@ -1541,6 +1555,23 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
     const fastHandled = tryExtractAfterDecision(cleanUtterance, req, decision);
     if (fastHandled) {
       return fastHandled;
+    }
+
+    // Camera / Vision fallback when Decision 2 routes natural visual queries ("what plant is in front of me?")
+    if (decision.route === 'camera_vision' && decision.confidence >= 0.72) {
+      const targetLanguage = extractTargetLanguage(cleanUtterance);
+      return {
+        intentType: 'camera_action',
+        spokenReply: '',
+        decisionRoute: `${FREE_TIER_MODELS.decision}:camera_vision`,
+        decisionConfidence: decision.confidence,
+        cameraAction: {
+          mode: /\btranslat/i.test(cleanUtterance) ? 'translate' : 'lens',
+          facingMode: /\b(selfie|front\s+camera)\b/i.test(cleanUtterance) ? 'user' : 'environment',
+          initialPrompt: cleanUtterance,
+          ...(targetLanguage ? { targetLanguage } : {}),
+        },
+      };
     }
 
     // YouTube media discovery routed by Decision 2 (when user asks for a real-world video/channel not in local demo catalog)
@@ -1724,6 +1755,196 @@ Behavioral laws:
   }
 
   return parsed;
+}
+
+const TARGET_LANG_PATTERNS: Array<[RegExp, string]> = [
+  [/\b(?:to|in|into)\s+(?:english|ingl[eé]s)\b/i, 'English'],
+  [/\b(?:to|in|into)\s+(?:spanish|espa[nñ]ol)\b/i, 'Spanish'],
+  [/\b(?:to|in|into)\s+(?:french|fran[cç]ais)\b/i, 'French'],
+  [/\b(?:to|in|into)\s+(?:german|deutsch)\b/i, 'German'],
+  [/\b(?:to|in|into)\s+(?:portuguese|portugu[eê]s)\b/i, 'Portuguese'],
+  [/\b(?:to|in|into)\s+(?:italian|italiano)\b/i, 'Italian'],
+  [/\b(?:to|in|into)\s+(?:japanese|nihongo)\b/i, 'Japanese'],
+];
+
+function extractTargetLanguage(text: string): string | undefined {
+  for (const [re, lang] of TARGET_LANG_PATTERNS) {
+    if (re.test(text)) return lang;
+  }
+  return undefined;
+}
+
+function tryExtractCameraCommand(
+  cleanUtterance: string,
+  decision: DecisionRoutingResult | null
+): OSInterpretationResult | null {
+  const stripped = cleanUtterance.replace(/[.!?]+$/g, '').trim();
+  const lower = stripped.toLowerCase();
+
+  // Never hijack YouTube or movie commands
+  if (/\b(youtube|blue\s+forest|cosmos\s+odyssey|sintel|movie|film|stream)\b/.test(lower)) {
+    return null;
+  }
+
+  const wantsSelfie = /\b(selfie|front\s+camera|front\s+lens|face\s+camera)\b/.test(lower);
+  const wantsMain = /\b(main\s+camera|rear\s+camera|back\s+camera)\b/.test(lower);
+  const facingMode: CameraFacingMode = wantsSelfie ? 'user' : 'environment';
+  const targetLanguage = extractTargetLanguage(stripped);
+
+  const isExplicitCamera =
+    /\b(camera|selfie|photo|picture|snapshot|take\s+a\s+pic|record(?:\s+a)?\s+video|take(?:\s+a)?\s+video|shoot(?:\s+a)?\s+video|live\s+translat\w*|camera\s+translat\w*|translate\s+(?:this|text|sign|menu|image|photo|with\s+camera)|scan\s+(?:this|document|receipt|menu|text|qr|code|card)|read\s+(?:this\s+)?(?:sign|text|menu|label|document)|identify\s+this|what\s+is\s+(?:this|in\s+front\s+of\s+me)|look\s+at\s+this)\b/.test(
+      lower
+    );
+
+  if (!isExplicitCamera) return null;
+
+  let mode: CameraLaunchMode = 'photo';
+  let autoCapture = false;
+  let initialPrompt: string | undefined;
+
+  if (/\b(live\s+translat\w*|camera\s+translat\w*|translate\s+(?:this|text|sign|menu|image|photo|with\s+camera))\b/.test(lower)) {
+    mode = 'translate';
+  } else if (/\b(record(?:\s+a)?\s+video|take(?:\s+a)?\s+video|shoot(?:\s+a)?\s+video|video\s+camera|start\s+recording)\b/.test(lower)) {
+    mode = 'video';
+    autoCapture = /\b(record|start|shoot)\b/.test(lower);
+  } else if (/\b(scan\s+(?:this|document|receipt|menu|text|qr|code|card)|read\s+(?:this\s+)?(?:sign|text|menu|label|document)|identify\s+this|what\s+is\s+(?:this|in\s+front\s+of\s+me)|look\s+at\s+this)\b/.test(lower)) {
+    mode = 'lens';
+    initialPrompt = stripped;
+  } else {
+    mode = 'photo';
+    autoCapture =
+      /\b(take\s+(?:a\s+)?(?:photo|picture|pic|selfie)|snap\s+(?:a\s+)?(?:photo|picture|selfie)|capture\s+(?:a\s+)?(?:photo|picture))\b/.test(
+        lower
+      ) && !wantsMain;
+  }
+
+  return {
+    intentType: 'camera_action',
+    spokenReply: '',
+    decisionRoute: decision
+      ? `${FREE_TIER_MODELS.decision}:${decision.route}->camera-${mode}`
+      : `camera-${mode}`,
+    decisionConfidence: decision?.confidence,
+    cameraAction: {
+      mode,
+      facingMode,
+      autoCapture,
+      ...(initialPrompt ? { initialPrompt } : {}),
+      ...(targetLanguage ? { targetLanguage } : {}),
+    },
+  };
+}
+
+const VISION_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string' },
+    answer: { type: 'string' },
+    detectedLanguage: { type: 'string' },
+    extractedText: { type: 'string' },
+    translatedText: { type: 'string' },
+    translations: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          original: { type: 'string' },
+          translated: { type: 'string' },
+        },
+        required: ['original', 'translated'],
+      },
+    },
+    detectedLinks: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+  },
+  required: ['title', 'answer'],
+};
+
+/**
+ * Multimodal Camera & Vision Intelligence powered 100% by Free-Tier Gemini 3.5 Flash-Lite (v1 Interactions API).
+ * Supports scene Q&A, live text translation, OCR text extraction, object identification, and document/receipt scanning
+ * across single photos or multi-keyframe video captures.
+ */
+export async function analyzeCameraVision(req: VisionAnalysisRequest): Promise<VisionAnalysisResponse> {
+  const ai = getV1Client();
+  const targetLanguage = (req.targetLanguage || 'English').trim();
+  const isMultiFrame = req.frames.length > 1;
+
+  const modeInstructions: Record<VisionAnalysisRequest['mode'], string> = {
+    translate: `Detect ALL visible text in the image${isMultiFrame ? 's' : ''}, identify the source language in detectedLanguage, copy the original text in extractedText, translate it accurately and naturally into ${targetLanguage} in translatedText, and list concise original->translated pairs in translations (up to 8 blocks). In answer, give a crisp 1-2 sentence translation summary. If no legible text appears, explain briefly in answer and leave translations empty.`,
+    ocr: `Extract ALL legible text accurately preserving line breaks in extractedText. In answer, briefly state what the text is (1 sentence). Include any URLs found in detectedLinks.`,
+    scan: `Analyze this document, receipt, menu, flyer, business card, or QR/link screen. Summarize key structured details (dates, totals, names, contact info, or action items) cleanly in answer, preserve raw visible text in extractedText, and list any URLs in detectedLinks.`,
+    identify: `Identify the primary subject(s), object, plant, landmark, food, or product shown in the scene. Put a short name in title and give 2-4 crisp, genuinely helpful sentences in answer.`,
+    describe: `Describe what is happening in this ${isMultiFrame ? 'video sequence (ordered keyframes from start to end)' : 'captured scene'} clearly and concisely in 2-4 plain sentences.`,
+    ask: `Answer the user's question about this ${isMultiFrame ? 'recorded video (ordered keyframes from start to end)' : 'captured scene'} directly, accurately, and concisely in 2-4 plain sentences.${
+      req.previousAnswer ? ` Previous context: ${req.previousAnswer.slice(0, 300)}` : ''
+    }`,
+  };
+
+  const userQuestionText =
+    req.mode === 'ask' && req.question?.trim()
+      ? `User question: "${req.question.trim()}"`
+      : req.mode === 'translate'
+        ? `Translate all visible text in this frame into ${targetLanguage}.`
+        : `Perform ${req.mode} analysis on the captured ${isMultiFrame ? 'video keyframes' : 'photo'}.`;
+
+  const inputBlocks: Array<Record<string, unknown>> = req.frames.map((frame) => ({
+    type: 'image',
+    mime_type: frame.mimeType,
+    data: frame.imageBase64,
+  }));
+  inputBlocks.push({ type: 'text', text: userQuestionText });
+
+  const interaction = await withRetryBackoff(() =>
+    createInteractionWithTimeout(
+      ai,
+      {
+        model: FREE_TIER_MODELS.primary,
+        system_instruction: `You are Armonía OS Vision Intelligence. Be accurate, concise, and practical. Never fabricate unseen text or details. ${modeInstructions[req.mode]}`,
+        input: inputBlocks,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: VISION_RESPONSE_SCHEMA,
+        },
+        store: false,
+      },
+      14000
+    )
+  );
+
+  const raw = (interaction.output_text || '{}')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const parsed = JSON.parse(raw || '{}') as Partial<VisionAnalysisResponse>;
+  const safeLinks = Array.isArray(parsed.detectedLinks)
+    ? parsed.detectedLinks
+        .map((u) => sanitizeExternalUrl(String(u)))
+        .filter((u): u is string => Boolean(u))
+        .slice(0, 6)
+    : undefined;
+
+  return {
+    mode: req.mode,
+    title: (parsed.title || (req.mode === 'translate' ? `Translated to ${targetLanguage}` : 'Vision Result')).trim(),
+    answer: (parsed.answer || parsed.translatedText || parsed.extractedText || 'Analysis complete.').trim(),
+    detectedLanguage: parsed.detectedLanguage?.trim() || undefined,
+    targetLanguage: req.mode === 'translate' ? targetLanguage : undefined,
+    extractedText: parsed.extractedText?.trim() || undefined,
+    translatedText: parsed.translatedText?.trim() || undefined,
+    translations: Array.isArray(parsed.translations)
+      ? parsed.translations
+          .filter((t) => t && typeof t.original === 'string' && typeof t.translated === 'string')
+          .slice(0, 8)
+      : undefined,
+    detectedLinks: safeLinks?.length ? safeLinks : undefined,
+    model: FREE_TIER_MODELS.primary,
+  };
 }
 
 /**

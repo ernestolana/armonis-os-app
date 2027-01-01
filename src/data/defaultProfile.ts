@@ -51,14 +51,18 @@ export const DEFAULT_VERB_CATEGORIES: VerbCategory[] = [
     id: 'create',
     verb: 'Create',
     samplePrompts: [
+      'Open camera',
+      'Take a selfie',
+      'Record a video',
       'Capture a voice memo in FocusNotes',
-      'Background color to warm ember',
     ],
   },
   {
     id: 'learn',
     verb: 'Learn',
     samplePrompts: [
+      'Live translate to Spanish',
+      'Scan document with camera',
       'Latest news on solid-state batteries',
       'Summarize https://ai.google.dev',
     ],

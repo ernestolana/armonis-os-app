@@ -22,6 +22,7 @@ import {
 import type {
   AmbiguityOption,
   BackgroundTask,
+  CameraLaunchDirective,
   ClockFormatMode,
   ConnectorProfile,
   EphemeralSettingMutation,
@@ -44,6 +45,7 @@ import { useOSSettings } from './hooks/useOSSettings';
 import { EphemeralSettingHUD } from './components/EphemeralSettingHUD';
 import { SettingsCatalogOverlay } from './components/SettingsCatalogOverlay';
 import { GroundedResultOverlay } from './components/GroundedResultOverlay';
+import { CameraOverlay } from './components/CameraOverlay';
 
 type ActiveOverlay =
   | 'none'
@@ -53,7 +55,8 @@ type ActiveOverlay =
   | 'foreground_task'
   | 'auth_modal'
   | 'settings_catalog'
-  | 'grounded_result';
+  | 'grounded_result'
+  | 'camera';
 
 const KEYBOARD_NUMBERS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
 const KEYBOARD_ROWS = [
@@ -188,6 +191,7 @@ export default function App() {
   const [ambiguityOptions, setAmbiguityOptions] = useState<AmbiguityOption[]>([]);
   const [ambiguityPrompt, setAmbiguityPrompt] = useState<string>('');
   const [groundedResult, setGroundedResult] = useState<GroundedResponsePayload | null>(null);
+  const [cameraDirective, setCameraDirective] = useState<CameraLaunchDirective | null>(null);
   const [mapEmbedMode, setMapEmbedMode] = useState<MapEmbedMode>('place');
   const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(null);
   const [previousInteractionId, setPreviousInteractionId] = useState<string | undefined>(undefined);
@@ -405,6 +409,14 @@ export default function App() {
             triggerEphemeralHUD(outcome.hudKind);
           }
         }
+        return;
+      }
+
+      // Direct camera / live translation / visual lens launch -> executes silently
+      if (res.intentType === 'camera_action' && res.cameraAction) {
+        setBriefStatusReply('');
+        setCameraDirective(res.cameraAction);
+        setOverlay('camera');
         return;
       }
 
@@ -1069,10 +1081,11 @@ export default function App() {
                   </div>
                   <div className="flex flex-wrap gap-x-4 gap-y-2 px-1">
                     {[
+                      'Open camera',
+                      'Take a selfie',
+                      'Live translate to Spanish',
                       'Show settings catalog',
                       'Check battery',
-                      'Show battery on home screen',
-                      'Volume to 50%',
                       'I want to go home',
                     ].map((suggestion) => (
                       <button
@@ -1298,7 +1311,7 @@ export default function App() {
               ))}
             </div>
 
-            <div className="pt-2 flex items-center justify-between">
+            <div className="pt-2 flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -1312,10 +1325,25 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  triggerHaptic(10);
+                  setCameraDirective({
+                    mode: 'photo',
+                    facingMode: 'environment',
+                    autoCapture: false,
+                  });
+                  setOverlay('camera');
+                }}
+                className="py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
+              >
+                Camera
+              </button>
+              <button
+                type="button"
                 onClick={() => setOverlay('settings_catalog')}
                 className="py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
               >
-                Settings Catalog
+                Settings
               </button>
             </div>
           </div>
@@ -1350,6 +1378,20 @@ export default function App() {
               })
             }
             onClose={() => setOverlay('none')}
+          />
+        )}
+
+        {/* OVERLAY 2D: CAMERA, VIDEO CAPTURE, SCENE Q&A & LIVE IMAGE TRANSLATION */}
+        {overlay === 'camera' && cameraDirective && (
+          <CameraOverlay
+            launchDirective={cameraDirective}
+            speechLanguage={settings.speechLanguage}
+            onTriggerHaptic={triggerHaptic}
+            onSpeakText={speakBrief}
+            onClose={() => {
+              setCameraDirective(null);
+              setOverlay('none');
+            }}
           />
         )}
 

@@ -206,6 +206,49 @@ export interface SemanticSettingMatch {
   score: number;
 }
 
+export type CameraFacingMode = 'environment' | 'user';
+export type CameraLaunchMode = 'photo' | 'video' | 'translate' | 'lens';
+export type VisionAnalysisMode = 'ask' | 'describe' | 'translate' | 'ocr' | 'identify' | 'scan';
+
+export interface CameraLaunchDirective {
+  mode: CameraLaunchMode;
+  facingMode: CameraFacingMode;
+  autoCapture?: boolean;
+  initialPrompt?: string;
+  targetLanguage?: string;
+}
+
+export interface VisionFrameInput {
+  imageBase64: string;
+  mimeType: string;
+}
+
+export interface VisionAnalysisRequest {
+  mode: VisionAnalysisMode;
+  frames: VisionFrameInput[];
+  question?: string;
+  targetLanguage?: string;
+  previousAnswer?: string;
+}
+
+export interface VisionTranslationItem {
+  original: string;
+  translated: string;
+}
+
+export interface VisionAnalysisResponse {
+  mode: VisionAnalysisMode;
+  title: string;
+  answer: string;
+  detectedLanguage?: string;
+  targetLanguage?: string;
+  extractedText?: string;
+  translatedText?: string;
+  translations?: VisionTranslationItem[];
+  detectedLinks?: string[];
+  model: string;
+}
+
 export interface OSInterpretationResult {
   intentType:
     | 'ephemeral_setting'
@@ -214,7 +257,8 @@ export interface OSInterpretationResult {
     | 'foreground_surface'
     | 'category_customization'
     | 'connector_auth'
-    | 'grounded_response';
+    | 'grounded_response'
+    | 'camera_action';
   spokenReply: string;
   decisionRoute?: string;
   settingChange?: EphemeralSettingMutation;
@@ -224,6 +268,7 @@ export interface OSInterpretationResult {
   categoryMutation?: CategoryMutation;
   targetAuthConnectorId?: string;
   groundedResponse?: GroundedResponsePayload;
+  cameraAction?: CameraLaunchDirective;
   interactionId?: string;
   ambientGradient?: string;
   decisionConfidence?: number;

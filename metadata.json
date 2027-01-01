@@ -1,0 +1,12 @@
+{
+  "name": "Armonía OS",
+  "description": "A minimalist, verb-driven voice, text, and vision mobile OS powered 100% by the Gemini API Free Tier.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
