@@ -2567,21 +2567,21 @@ export default function App() {
                   </div>
                   <div className="flex flex-wrap gap-x-4 gap-y-2">
                     {[
-                      'Open camera',
-                      'Take a selfie',
-                      'Live translate to Spanish',
-                      'Show settings catalog',
-                      'Show me running actions',
-                      'Drive home',
+                      'Split a $148.60 dinner with 15% tip 4 ways',
+                      'Show my workspace agenda',
+                      'What gate is my flight?',
+                      'Start visual co-pilot',
+                      'Run a background research daemon on solid-state batteries in 2027',
+                      'Show kernel telemetry',
                     ].map((suggestion) => (
                       <button
                         key={suggestion}
                         type="button"
                         onClick={() => {
                           setTextDraft(suggestion);
-                          inputRef.current?.focus();
+                          void executePrompt(suggestion);
                         }}
-                        className="text-xs font-light text-white/32 hover:text-white/80 transition text-left"
+                        className="text-xs font-light text-white/38 hover:text-white/85 transition text-left"
                       >
                         {suggestion}
                       </button>

@@ -88,6 +88,7 @@ export const LiveInterpreterOverlay: React.FC<LiveInterpreterOverlayProps> = ({
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isProcessingFallback, setIsProcessingFallback] = useState(false);
   const [statusLabel, setStatusLabel] = useState('Minting ephemeral Live token...');
+  const [quotaNotice, setQuotaNotice] = useState<string | null>(null);
   const [lines, setLines] = useState<TranscriptLine[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -197,7 +198,7 @@ export const LiveInterpreterOverlay: React.FC<LiveInterpreterOverlayProps> = ({
     }
   }, []);
 
-  const switchToFallback = useCallback((reason: string) => {
+  const switchToFallback = useCallback((reason: string, isQuotaCap = false) => {
     teardownLiveMic();
     if (wsRef.current) {
       try {
@@ -208,20 +209,33 @@ export const LiveInterpreterOverlay: React.FC<LiveInterpreterOverlayProps> = ({
       wsRef.current = null;
     }
     setTransportMode('fallback');
-    setStatusLabel('Turn-by-Turn Free-Tier Interpreter');
-    appendLine('system', `${reason} Switched seamlessly to Turn-by-Turn Free-Tier Interpreter.`);
+    setStatusLabel('Turn-by-Turn Transcribe + TTS Interpreter');
+    if (isQuotaCap) {
+      setQuotaNotice('Live stream daily quota reached — switched seamlessly to turn-by-turn transcribe & TTS.');
+    } else {
+      appendLine('system', `${reason} Switched seamlessly to Turn-by-Turn Free-Tier Interpreter.`);
+    }
   }, [appendLine, teardownLiveMic]);
 
   // Connect to Gemini Live via server-minted v1beta Ephemeral Token
   const connectLiveSession = useCallback(async (src: string, tgt: string) => {
     setTransportMode('connecting');
+    setQuotaNotice(null);
     setStatusLabel('Minting ephemeral Live token...');
     setupCompleteRef.current = false;
     const started = performance.now();
 
     try {
       const tokenRes = await fetch('/api/os/live-token', { method: 'POST' });
-      const tokenData = (await tokenRes.json()) as { token?: string; model?: string; error?: string };
+      const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+        token?: string;
+        model?: string;
+        error?: string;
+      };
+      if (tokenRes.status === 429) {
+        switchToFallback('Free-Tier Live session cap reached (20/day).', true);
+        return;
+      }
       if (!tokenRes.ok || !tokenData.token) {
         throw new Error(tokenData.error || 'Ephemeral Live token unavailable.');
       }
@@ -582,6 +596,13 @@ export const LiveInterpreterOverlay: React.FC<LiveInterpreterOverlayProps> = ({
           })}
         </div>
       </div>
+
+      {/* Calm 1-Line Borderless Free-Tier Quota Notice */}
+      {quotaNotice && (
+        <div className="mt-3 px-3.5 py-2 rounded-full bg-white/[0.06] text-[11px] font-light text-white/75 truncate">
+          {quotaNotice}
+        </div>
+      )}
 
       {/* Live Bilingual Transcript Stream */}
       <div className="flex-1 overflow-y-auto no-scrollbar py-6 space-y-4">

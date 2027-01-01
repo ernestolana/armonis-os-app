@@ -1183,6 +1183,122 @@ function extractMapsPlaces(steps?: InteractionStepLike[]): GroundedPlaceResult[]
   return Array.from(placesByUrl.values()).slice(0, 8);
 }
 
+interface GenerateContentCandidateLike {
+  content?: {
+    parts?: Array<{
+      text?: string;
+      executableCode?: { code?: string };
+      codeExecutionResult?: { output?: string };
+    }>;
+  };
+  groundingMetadata?: {
+    groundingChunks?: Array<{
+      web?: { title?: string; uri?: string };
+      maps?: {
+        title?: string;
+        uri?: string;
+        placeAnswerSources?: {
+          reviewSnippets?: unknown[];
+        };
+      };
+    }>;
+  };
+}
+
+function extractGenerateContentTextAndWebSources(genResp: {
+  text?: string;
+  candidates?: unknown[];
+}): { text: string; sources: GroundedSourceLink[] } {
+  const candidate = genResp.candidates?.[0] as GenerateContentCandidateLike | undefined;
+  const textParts: string[] = [];
+  for (const part of candidate?.content?.parts ?? []) {
+    if (typeof part.text === 'string' && part.text.trim()) {
+      textParts.push(part.text.trim());
+    }
+  }
+  const text = textParts.join('\n\n').trim() || (genResp.text || '').trim();
+
+  const byUrl = new Map<string, GroundedSourceLink>();
+  for (const chunk of candidate?.groundingMetadata?.groundingChunks ?? []) {
+    const safeUrl = sanitizeExternalUrl(chunk.web?.uri);
+    if (safeUrl && !byUrl.has(safeUrl)) {
+      byUrl.set(safeUrl, {
+        title: (chunk.web?.title || new URL(safeUrl).hostname).trim(),
+        url: safeUrl,
+      });
+    }
+  }
+  return { text, sources: Array.from(byUrl.values()).slice(0, 8) };
+}
+
+function extractGenerateContentMapsPlaces(genResp: {
+  candidates?: unknown[];
+}): GroundedPlaceResult[] {
+  const candidate = genResp.candidates?.[0] as GenerateContentCandidateLike | undefined;
+  const placesByUrl = new Map<string, GroundedPlaceResult>();
+
+  for (const chunk of candidate?.groundingMetadata?.groundingChunks ?? []) {
+    const mapsUrl = sanitizeExternalUrl(chunk.maps?.uri);
+    if (mapsUrl && !placesByUrl.has(mapsUrl)) {
+      placesByUrl.set(mapsUrl, {
+        name: (chunk.maps?.title || 'Google Maps Place').trim(),
+        url: mapsUrl,
+        reviewSnippets: normalizeReviewSnippets(chunk.maps?.placeAnswerSources?.reviewSnippets),
+      });
+      continue;
+    }
+    const webUrl = sanitizeExternalUrl(chunk.web?.uri);
+    if (webUrl && !placesByUrl.has(webUrl)) {
+      placesByUrl.set(webUrl, {
+        name: (chunk.web?.title || new URL(webUrl).hostname).trim(),
+        url: webUrl,
+      });
+    }
+  }
+  return Array.from(placesByUrl.values()).slice(0, 8);
+}
+
+class TtlLruCache<T> {
+  private readonly store = new Map<string, { value: T; expiresAt: number }>();
+
+  constructor(
+    private readonly maxEntries: number,
+    private readonly ttlMs: number
+  ) {}
+
+  get(key: string): T | undefined {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) {
+      this.store.delete(key);
+      return undefined;
+    }
+    // Refresh recency for LRU ordering
+    this.store.delete(key);
+    this.store.set(key, entry);
+    return structuredClone(entry.value);
+  }
+
+  set(key: string, value: T): void {
+    if (this.store.has(key)) {
+      this.store.delete(key);
+    } else if (this.store.size >= this.maxEntries) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.store.delete(oldestKey);
+      }
+    }
+    this.store.set(key, {
+      value: structuredClone(value),
+      expiresAt: Date.now() + this.ttlMs,
+    });
+  }
+}
+
+const TEN_MINUTES_MS = 10 * 60 * 1000;
+const quantitativeComputeCache = new TtlLruCache<ComputeUtilityResponse>(40, TEN_MINUTES_MS);
+const semanticSettingsCache = new TtlLruCache<SemanticSettingMatch[]>(40, TEN_MINUTES_MS);
+
 /**
  * Fetches title & channel metadata for a single public YouTube video via YouTube's public oEmbed endpoint.
  */
@@ -1391,8 +1507,8 @@ async function handleYouTubeQuery(
 }
 
 /**
- * Runs Google Maps Grounding via Gemini Interactions API (500 RPD Free Tier).
- * Strictly omits JSON response_format and never combines google_maps with google_search/url_context.
+ * Runs Google Maps Grounding via fast models.generateContent (500 RPD Free Tier).
+ * Strictly omits JSON response_format and never combines googleMaps with googleSearch/urlContext.
  */
 async function runMapsGroundedQuery(
   cleanUtterance: string,
@@ -1402,47 +1518,56 @@ async function runMapsGroundedQuery(
   const betaAi = getV1BetaClient();
   const v1Ai = getV1Client();
   const loc = req.osContext.userLocation;
-  const mapsTool: Record<string, unknown> = { type: 'google_maps' };
-  if (
+  const hasValidLocation = Boolean(
     loc &&
-    typeof loc.latitude === 'number' &&
-    typeof loc.longitude === 'number' &&
-    Number.isFinite(loc.latitude) &&
-    Number.isFinite(loc.longitude)
-  ) {
-    mapsTool.latitude = loc.latitude;
-    mapsTool.longitude = loc.longitude;
-  }
+      typeof loc.latitude === 'number' &&
+      typeof loc.longitude === 'number' &&
+      Number.isFinite(loc.latitude) &&
+      Number.isFinite(loc.longitude)
+  );
 
   const mapsInput = loc
     ? `${cleanUtterance}`
     : `${cleanUtterance} (Default reference area if no location specified: ${req.osContext.homeAddress})`;
 
   try {
-    const interaction = await createInteractionWithTimeout(
-      betaAi,
-      {
-        model: FREE_TIER_MODELS.escalation,
-        system_instruction:
-          'You are Armonía OS local discovery intelligence. Give a crisp, helpful 2-3 sentence summary of the top matching real-world places using Google Maps grounding. Avoid markdown tables or excessive formatting.',
-        input: mapsInput,
-        tools: [mapsTool],
-        store: false,
-      },
-      5500
+    const genResp = await withTimeout(
+      betaAi.models.generateContent({
+        model: FREE_TIER_MODELS.primary,
+        contents: mapsInput,
+        config: {
+          systemInstruction:
+            'You are Armonía OS local discovery intelligence. Give a crisp, helpful 2-3 sentence summary of the top matching real-world places using Google Maps grounding. Avoid markdown tables or excessive formatting.',
+          tools: [{ googleMaps: {} }],
+          ...(hasValidLocation && loc
+            ? {
+                toolConfig: {
+                  retrievalConfig: {
+                    latLng: {
+                      latitude: loc.latitude,
+                      longitude: loc.longitude,
+                    },
+                  },
+                },
+              }
+            : {}),
+        },
+      }),
+      8500,
+      'Gemini Google Maps Grounding'
     );
 
-    const places = extractMapsPlaces(interaction.steps);
-    const summary = (interaction.output_text || '').trim() || 'Here are the closest places found via Google Maps.';
+    const { text: extractedText } = extractGenerateContentTextAndWebSources(genResp);
+    const places = extractGenerateContentMapsPlaces(genResp);
+    const summary = extractedText || 'Here are the closest places found via Google Maps.';
 
     return {
       intentType: 'grounded_response',
       spokenReply: '',
       decisionRoute: decision
-        ? `${FREE_TIER_MODELS.decision}:maps_discovery->${FREE_TIER_MODELS.escalation}+google_maps`
-        : `${FREE_TIER_MODELS.escalation}+google_maps`,
+        ? `${FREE_TIER_MODELS.decision}:maps_discovery->${FREE_TIER_MODELS.primary}+google_maps`
+        : `${FREE_TIER_MODELS.primary}+google_maps`,
       decisionConfidence: decision?.confidence,
-      interactionId: interaction.id,
       groundedResponse: {
         kind: 'maps',
         title: cleanUtterance,
@@ -1623,32 +1748,32 @@ async function runWebOrUrlGroundedQuery(
     }
   }
 
-  // Case C: Live Google Search Grounding with seamless Gemini Flash-Lite knowledge fallback inside GroundedResultOverlay
+  // Case C: Live Google Search Grounding via fast models.generateContent with seamless Gemini Flash-Lite fallback
   try {
-    const interaction = await createInteractionWithTimeout(
-      betaAi,
-      {
-        model: FREE_TIER_MODELS.escalation,
-        system_instruction:
-          'You are Armonía OS knowledge intelligence. Answer clearly and concisely in 2-4 plain sentences grounded in live web sources. No fluff, no preamble.',
-        input: cleanUtterance,
-        tools: [{ type: 'google_search' }],
-        store: false,
-      },
-      5500
+    const genResp = await withTimeout(
+      betaAi.models.generateContent({
+        model: FREE_TIER_MODELS.primary,
+        contents: cleanUtterance,
+        config: {
+          systemInstruction:
+            'You are Armonía OS knowledge intelligence. Answer clearly and concisely in 2-4 plain sentences grounded in live web sources. No fluff, no preamble.',
+          tools: [{ googleSearch: {} }],
+        },
+      }),
+      8500,
+      'Gemini Google Search Grounding'
     );
 
-    const sources = extractSearchCitations(interaction.steps);
-    const summary = (interaction.output_text || '').trim() || 'Grounded answer ready.';
+    const { text: extractedText, sources } = extractGenerateContentTextAndWebSources(genResp);
+    const summary = extractedText || 'Grounded answer ready.';
 
     return {
       intentType: 'grounded_response',
       spokenReply: summary.split(/(?<=[.!?])\s+/).slice(0, 2).join(' '),
       decisionRoute: decision
-        ? `${FREE_TIER_MODELS.decision}:${decision.route}->${FREE_TIER_MODELS.escalation}+google_search`
-        : `${FREE_TIER_MODELS.escalation}+google_search`,
+        ? `${FREE_TIER_MODELS.decision}:${decision.route}->${FREE_TIER_MODELS.primary}+google_search`
+        : `${FREE_TIER_MODELS.primary}+google_search`,
       decisionConfidence: decision?.confidence,
-      interactionId: interaction.id,
       groundedResponse: {
         kind: 'search',
         title: cleanUtterance,
@@ -2645,6 +2770,12 @@ export async function semanticSearchSettings(query: string): Promise<SemanticSet
   const cleaned = query.trim();
   if (!cleaned) return [];
 
+  const cacheKey = cleaned.toLowerCase().replace(/\s+/g, ' ');
+  const cachedMatches = semanticSettingsCache.get(cacheKey);
+  if (cachedMatches) {
+    return cachedMatches;
+  }
+
   const ai = getV1Client();
 
   if (!cachedCatalogEmbeddings) {
@@ -2695,7 +2826,11 @@ export async function semanticSearchSettings(query: string): Promise<SemanticSet
     .sort((a, b) => b.score - a.score);
 
   const aboveThreshold = ranked.filter((item) => item.score >= 0.45).slice(0, 6);
-  return aboveThreshold.length > 0 ? aboveThreshold : ranked.slice(0, 4);
+  const matches = aboveThreshold.length > 0 ? aboveThreshold : ranked.slice(0, 4);
+  if (matches.length > 0) {
+    semanticSettingsCache.set(cacheKey, matches);
+  }
+  return matches;
 }
 
 const MEMORY_QUERY_SCHEMA = {
@@ -3340,6 +3475,23 @@ export async function runQuantitativeUtility(params: {
 }): Promise<ComputeUtilityResponse> {
   const cleanPrompt = params.prompt.trim().slice(0, 800);
   const frames = (params.frames ?? []).slice(0, 3);
+  const contactsFingerprint = (params.contacts ?? [])
+    .slice(0, 8)
+    .map((c) => `${c.name}:${c.preferredConnectorId}`)
+    .sort()
+    .join('|');
+  const cacheKey =
+    frames.length === 0
+      ? `${cleanPrompt.toLowerCase().replace(/\s+/g, ' ')}::${contactsFingerprint}`
+      : null;
+
+  if (cacheKey) {
+    const cachedResult = quantitativeComputeCache.get(cacheKey);
+    if (cachedResult) {
+      return cachedResult;
+    }
+  }
+
   const contactsHint = params.contacts?.length
     ? `\nKnown user contacts (only propose suggestedServiceAction if messaging/sharing a split or result to a contact naturally applies): ${params.contacts
         .slice(0, 8)
@@ -3432,20 +3584,7 @@ Rules:
       'Gemini Quantitative Code Execution'
     );
 
-    const candidate = genResp.candidates?.[0] as
-      | {
-          content?: {
-            parts?: Array<{
-              text?: string;
-              executableCode?: { code?: string };
-              codeExecutionResult?: { output?: string };
-            }>;
-          };
-          groundingMetadata?: {
-            groundingChunks?: Array<{ web?: { title?: string; uri?: string } }>;
-          };
-        }
-      | undefined;
+    const candidate = genResp.candidates?.[0] as GenerateContentCandidateLike | undefined;
 
     const parts = candidate?.content?.parts ?? [];
     const codeBlocks: string[] = [];
@@ -3485,7 +3624,7 @@ Rules:
     const rawOutput = artifacts.combinedModelText || (genResp.text || '').trim();
 
     if (rawOutput || artifacts.executionOutput) {
-      return buildComputeResponseFromOutput(
+      const response = buildComputeResponseFromOutput(
         rawOutput,
         cleanPrompt,
         artifacts.executedPython
@@ -3495,6 +3634,10 @@ Rules:
         sources,
         params.contacts
       );
+      if (cacheKey) {
+        quantitativeComputeCache.set(cacheKey, response);
+      }
+      return response;
     }
   } catch (err) {
     console.warn(`[geminiService] Fast codeExecution attempt on ${FREE_TIER_MODELS.primary} fell back:`, err);
@@ -3513,7 +3656,7 @@ Rules:
     6500
   );
   const fallbackText = (fallbackInteraction.output_text || '').trim();
-  return buildComputeResponseFromOutput(
+  const fallbackResponse = buildComputeResponseFromOutput(
     fallbackText,
     cleanPrompt,
     `${FREE_TIER_MODELS.primary}:direct-fallback`,
@@ -3521,6 +3664,10 @@ Rules:
     [],
     params.contacts
   );
+  if (cacheKey) {
+    quantitativeComputeCache.set(cacheKey, fallbackResponse);
+  }
+  return fallbackResponse;
 }
 
 function tryExtractBackgroundDaemonCommand(
@@ -3725,33 +3872,33 @@ export async function startCloudDaemon(prompt: string): Promise<DaemonStartRespo
 
     if (isCancelled()) return;
 
-    // 2. Fast grounded search synthesis fallback (5500 ms cap)
+    // 2. Fast grounded search synthesis via models.generateContent (12000 ms cap)
     try {
       const betaAi = getV1BetaClient();
-      const grounded = await createInteractionWithTimeout(
-        betaAi,
-        {
-          model: FREE_TIER_MODELS.escalation,
-          input: daemonInput,
-          tools: [{ type: 'google_search' }],
-          store: false,
-        },
-        5500
+      const genResp = await withTimeout(
+        betaAi.models.generateContent({
+          model: FREE_TIER_MODELS.primary,
+          contents: daemonInput,
+          config: {
+            tools: [{ googleSearch: {} }],
+          },
+        }),
+        12000,
+        'Gemini Daemon Google Search Grounding'
       );
       if (isCancelled()) return;
-      const summary = extractCombinedInteractionText(grounded);
-      const sources = extractSearchCitations(grounded.steps);
+      const { text: summary, sources } = extractGenerateContentTextAndWebSources(genResp);
       if (summary) {
         commitCompletion(summary, sources);
         return;
       }
     } catch {
-      // Proceed to fast ungrounded Flash-Lite synthesis
+      // Proceed to ungrounded Flash-Lite synthesis
     }
 
     if (isCancelled()) return;
 
-    // 3. Fast ungrounded Flash-Lite synthesis fallback (6500 ms cap)
+    // 3. Ungrounded Flash-Lite synthesis fallback (22000 ms cap for multi-paragraph research briefings)
     try {
       const v1Ai = getV1Client();
       const direct = await createInteractionWithTimeout(
@@ -3761,7 +3908,7 @@ export async function startCloudDaemon(prompt: string): Promise<DaemonStartRespo
           input: daemonInput,
           store: false,
         },
-        6500
+        22000
       );
       if (isCancelled()) return;
       commitCompletion(extractCombinedInteractionText(direct) || 'Research briefing ready.');

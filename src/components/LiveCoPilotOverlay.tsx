@@ -134,6 +134,7 @@ export const LiveCoPilotOverlay: React.FC<LiveCoPilotOverlayProps> = ({
   const [visualError, setVisualError] = useState<string>('');
   const [connectionState, setConnectionState] = useState<ConnectionState>('idle');
   const [statusMessage, setStatusMessage] = useState<string>('Ready to stream live sight & voice');
+  const [quotaNotice, setQuotaNotice] = useState<string | null>(null);
   const [isMicMuted, setIsMicMuted] = useState<boolean>(false);
   const [framesStreamed, setFramesStreamed] = useState<number>(0);
   const [captions, setCaptions] = useState<CaptionEntry[]>([]);
@@ -435,6 +436,7 @@ export const LiveCoPilotOverlay: React.FC<LiveCoPilotOverlayProps> = ({
 
   const startLiveDuplexSession = useCallback(async () => {
     teardownLiveSession();
+    setQuotaNotice(null);
     setConnectionState('connecting');
     setStatusMessage('Minting short-lived Co-Pilot session token...');
     onTriggerHaptic?.(16);
@@ -446,6 +448,16 @@ export const LiveCoPilotOverlay: React.FC<LiveCoPilotOverlayProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ preferredMode: 'multimodal_live' }),
       });
+
+      if (resp.status === 429) {
+        teardownLiveSession();
+        setConnectionState('fallback');
+        setQuotaNotice(
+          'Live stream daily quota reached — switched cleanly to turn-by-turn vision, transcribe & TTS.'
+        );
+        setStatusMessage('Turn-by-Turn Snap & Coach active');
+        return;
+      }
 
       if (!resp.ok) {
         const err = (await resp.json().catch(() => ({}))) as { error?: string };
@@ -1046,6 +1058,11 @@ export const LiveCoPilotOverlay: React.FC<LiveCoPilotOverlayProps> = ({
 
       {/* Bottom Controls Dock (Borderless) */}
       <div className="shrink-0 px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] bg-black/95 space-y-3">
+        {quotaNotice && (
+          <div className="px-3.5 py-1.5 rounded-full bg-white/[0.07] text-[11px] font-light text-white/80 text-center truncate">
+            {quotaNotice}
+          </div>
+        )}
         {/* Primary Live Duplex + Resilient Snap & Coach Actions */}
         <div className="flex flex-wrap items-center justify-center gap-2.5">
           {connectionState === 'live' ? (

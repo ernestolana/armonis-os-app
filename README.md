@@ -6,7 +6,7 @@ Every AI capability in Armonía OS runs **100% on the Gemini API Free Tier** via
 
 ## Core Design Principles
 
-1. **Minimalist Borderless Canvas**: The idle home screen displays only the current time, date, an optional 1-line proactive situational whisper (when high confidence and not in Do Not Disturb), active background notifications, and the single Armonía emblem trigger—with zero borders, outlines, or card boxes anywhere in the OS.
+1. **Minimalist Borderless Canvas & Adaptive WCAG 2.1 Luminance Theming**: The idle home screen displays only the current time, date, an optional 1-line proactive situational whisper (when high confidence and not in Do Not Disturb), active background notifications, and the single Armonía emblem trigger—with zero borders, outlines, or card boxes anywhere in the OS. Dynamic canvas color changes automatically compute WCAG 2.1 relative luminance (`src/utils/themeLuminance.ts`) to switch typography, charts, and translucent surfaces between light and dark ink while keeping camera/video feeds dark-backed.
 2. **Verb-Oriented Taxonomy**: Exploring intents reveals customizable verb categories (`Connect`, `Move`, `Do`, `Watch`, `Create`, `Learn`, and `Plan`) rather than application brands.
 3. **Clean Tap-to-Listen Voice & Text Input with Tap-to-Correct**: Microphone hardware stays OFF on the idle home screen until tapped. Live transcription appears in full before action execution, and tapping the live transcript pauses capture and opens a borderless on-screen keyboard for instant correction.
 4. **Prompt-Driven Ephemeral Settings, Quantitative Utilities & Compound Macros**: Single controls (`"Volume to 50%"`) apply immediately via ephemeral HUDs; compound phrases (`"Heading home: dim screen, Night Shift on, and text Sofia my ETA"`) execute sequentially in a `"Harmonize"` macro chain; and math/receipt questions run silently in a Python `code_execution` sandbox.
@@ -27,7 +27,7 @@ All 8 Gemini models execute strictly server-side (or via server-minted single-us
 
 ## Technical Stack
 
-- **Frontend**: React 19, TypeScript 5.7, Vite 6, Tailwind CSS 3, Lucide Icons, and PWA (`manifest.webmanifest` + `public/sw.js` with Web Share Target).
+- **Frontend**: React 19, TypeScript 5.7, Vite 6, Tailwind CSS 3, Lucide Icons, adaptive WCAG 2.1 luminance theming (`src/utils/themeLuminance.ts`), and PWA (`public/manifest.json` + `public/sw.js` with Web Share Target).
 - **Backend Kernel**: Node.js 22 and Express 4 serving the compiled Vite SPA and `/api/os/*` endpoints (`/interpret`, `/transcribe`, `/tts`, `/vision`, `/semantic-search`, `/memory/query`, `/compute`, `/workspace`, `/daemon/start`, `/daemon/:id`, `/daemon/:id/cancel`, `/live-token`, `/live-copilot-token`, `/proactive-routine`) from a single container on port `8080`.
 - **Google Maps Platform, Dual-Mode Workspace & Sandboxed Connectors**: Google Maps Platform Embed API (**Place** and **Directions** modes), Zero-Login Workspace Digital Twin + opt-in client-side Google Identity Services OAuth 2.0 (Calendar, Gmail, Tasks, Drive), trademark-safe sandboxed connectors, and Blender Foundation Creative Commons CC-BY cinema streams (`Big Buck Bunny` and `Sintel`).
 
@@ -43,7 +43,7 @@ armonia-os/
 ├── .env.example                        # 8-model Free-Tier environment template
 ├── SUBMISSION.md                       # Competition submission copy, demo script, and checklist
 ├── public/
-│   ├── manifest.webmanifest            # Installable PWA manifest + Web Share Target (/share-target)
+│   ├── manifest.json                   # Installable PWA manifest + Web Share Target (/share-target)
 │   └── sw.js                           # Offline shell cache & share-target handler
 ├── scripts/
 │   └── verify_live_deployment.mjs      # Automated 12-point live URL, key-scan & Gemini runtime verifier
@@ -72,7 +72,8 @@ armonia-os/
     │   └── useVoiceEngine.ts           # Tap-to-listen Web Speech + MediaRecorder STT + Gemini TTS
     └── utils/
         ├── offlineKernel.ts            # <15ms deterministic offline fallback for settings, nav & memory
-        └── privacyShield.ts            # On-device reversible PII tokenization & local re-hydration
+        ├── privacyShield.ts            # On-device reversible PII tokenization & local re-hydration
+        └── themeLuminance.ts           # Adaptive WCAG 2.1 relative luminance light/dark canvas theming
 ```
 
 ## Local Quickstart
