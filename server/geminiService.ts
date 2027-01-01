@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
-import type { OSInterpretRequest, OSInterpretationResult } from '../shared/types.js';
+import type { OSInterpretRequest, OSInterpretationResult, OSSettingKey } from '../shared/types.js';
+import { ALL_SETTING_KEYS } from '../shared/settingsCatalog.js';
 
 const DEPRECATED_MODEL_RE = /^(gemini-(1\.5|2\.0|2\.5|4-argon)|gemini-transcribe-1)/i;
 
@@ -266,7 +267,7 @@ async function classifyWithDecision2(
               category_customization:
                 'Adding, removing, or renaming a verb category in the launcher (e.g. "add category Meditate").',
               ephemeral_setting:
-                'Adjusting device settings such as volume, mute, brightness, Do Not Disturb, background color, or ambient canvas mood.',
+                'Adjusting, inspecting, or listing any device/OS setting: volume, mute, brightness, background/theme/wallpaper, Do Not Disturb, battery check, show/hide battery on home screen, battery saver, keep screen awake, night shift/warm screen, grayscale, high contrast, reduce motion, text size, 12h/24h clock, show/hide seconds or date or status bar, Wi-Fi, Bluetooth, airplane mode, mobile data, location/GPS, voice replies, haptics, voice pause delay, speech language, keyboard numbers row, flashlight/torch, reset settings, or opening the settings catalog.',
               foreground_summon:
                 'Explicitly asking to show, open, view, or bring forward a currently running background task such as a ride, map, or video.',
               service_action:
@@ -312,6 +313,35 @@ async function classifyWithDecision2(
   };
 }
 
+function parseExplicitBoolean(lower: string): boolean | undefined {
+  if (/\b(turn off|switch off|disable|hide|stop|deactivate|exit|remove|don't show|do not show|off)\b/.test(lower)) {
+    return false;
+  }
+  if (/\b(turn on|switch on|enable|show|activate|display|keep on|start|on)\b/.test(lower)) {
+    return true;
+  }
+  return undefined;
+}
+
+function makeSettingResult(
+  decision: DecisionRoutingResult,
+  setting: OSSettingKey,
+  extra: { numericValue?: number; stringValue?: string; booleanValue?: boolean; ambientGradient?: string } = {}
+): OSInterpretationResult {
+  const { ambientGradient, ...mutationFields } = extra;
+  return {
+    intentType: 'ephemeral_setting',
+    spokenReply: '',
+    decisionRoute: `${FREE_TIER_MODELS.decision}:ephemeral_setting`,
+    decisionConfidence: decision.confidence,
+    settingChange: {
+      setting,
+      ...mutationFields,
+    },
+    ...(ambientGradient ? { ambientGradient } : {}),
+  };
+}
+
 /**
  * Deterministic parameter extractor invoked ONLY AFTER gemini-decision-2 has classified
  * the command with high confidence. Keeps device controls instantaneous while preserving
@@ -326,77 +356,250 @@ function tryExtractAfterDecision(
   const lower = cleanUtterance.toLowerCase().trim();
 
   if (decision.route === 'ephemeral_setting') {
+    const explicitBool = parseExplicitBoolean(lower);
+
+    // Settings catalog open / discovery
+    if (
+      /\b(settings?\s*catalog|all\s+settings|list\s+(?:all\s+)?settings|show\s+(?:me\s+)?(?:the\s+)?settings|open\s+settings|what\s+settings)\b/.test(
+        lower
+      )
+    ) {
+      return makeSettingResult(decision, 'open_settings_catalog');
+    }
+
+    // Reset settings
+    if (/\b(reset|restore)\b.*\b(settings?|defaults?|preferences)\b/.test(lower)) {
+      return makeSettingResult(decision, 'reset_settings');
+    }
+
+    // Battery saver / low power mode
+    if (/\b(battery\s*saver|low\s*power|power\s*sav(?:ing|er))\b/.test(lower)) {
+      return makeSettingResult(decision, 'battery_saver', { booleanValue: explicitBool });
+    }
+
+    // Show / hide battery state of charge on home screen
+    if (
+      /\b(battery|charge|state of charge)\b/.test(lower) &&
+      (/\b(home\s*screen|home|hide|show|display|percentage|badge|indicator)\b/.test(lower) &&
+        !/\b(check|what|how much|status|level\?)\b/.test(lower))
+    ) {
+      const show =
+        /\b(hide|remove|don't show|do not show|off|disable)\b/.test(lower)
+          ? false
+          : /\b(show|display|on|enable)\b/.test(lower)
+            ? true
+            : explicitBool;
+      return makeSettingResult(decision, 'show_battery_on_home', { booleanValue: show });
+    }
+
+    // Check battery status / level / state of charge
+    if (/\b(battery|state of charge|charge level|power level)\b/.test(lower)) {
+      return makeSettingResult(decision, 'check_battery');
+    }
+
+    // Flashlight / Torch
+    if (/\b(flashlight|torch)\b/.test(lower)) {
+      return makeSettingResult(decision, 'flashlight', { booleanValue: explicitBool });
+    }
+
     // Volume / Mute
-    if (/\b(volume|mute|unmute)\b/.test(lower)) {
+    if (/\b(volume|mute|unmute|louder|quieter|softer)\b/.test(lower) && !/\bvoice\s+repl/.test(lower)) {
       if (lower.includes('unmute')) {
-        return {
-          intentType: 'ephemeral_setting',
-          spokenReply: '',
-          decisionRoute: `${FREE_TIER_MODELS.decision}:ephemeral_setting`,
-          decisionConfidence: decision.confidence,
-          settingChange: { setting: 'volume', numericValue: Math.max(40, req.osContext.volume || 60) },
-        };
+        return makeSettingResult(decision, 'mute', { booleanValue: false });
       }
-      if (lower.includes('mute')) {
-        return {
-          intentType: 'ephemeral_setting',
-          spokenReply: '',
-          decisionRoute: `${FREE_TIER_MODELS.decision}:ephemeral_setting`,
-          decisionConfidence: decision.confidence,
-          settingChange: { setting: 'volume', numericValue: 0 },
-        };
+      if (/\bmute\b/.test(lower)) {
+        return makeSettingResult(decision, 'mute', { booleanValue: true });
+      }
+      if (/\b(max|maximum|full)\b/.test(lower)) {
+        return makeSettingResult(decision, 'volume', { numericValue: 100 });
+      }
+      if (/\b(up|louder|higher|increase|raise)\b/.test(lower)) {
+        return makeSettingResult(decision, 'volume', { numericValue: Math.min(100, req.osContext.volume + 15) });
+      }
+      if (/\b(down|quieter|lower|softer|decrease)\b/.test(lower)) {
+        return makeSettingResult(decision, 'volume', { numericValue: Math.max(0, req.osContext.volume - 15) });
       }
       const match = lower.match(/(\d{1,3})/);
       if (match) {
-        return {
-          intentType: 'ephemeral_setting',
-          spokenReply: '',
-          decisionRoute: `${FREE_TIER_MODELS.decision}:ephemeral_setting`,
-          decisionConfidence: decision.confidence,
-          settingChange: { setting: 'volume', numericValue: Math.min(100, Math.max(0, Number(match[1]))) },
-        };
+        return makeSettingResult(decision, 'volume', {
+          numericValue: Math.min(100, Math.max(0, Number(match[1]))),
+        });
       }
     }
 
     // Brightness
-    if (/\b(brightness|brighter|dim)\b/.test(lower)) {
+    if (/\b(brightness|brighter|dim|dimmer)\b/.test(lower)) {
+      if (/\b(max|maximum|full)\b/.test(lower)) {
+        return makeSettingResult(decision, 'brightness', { numericValue: 100 });
+      }
+      if (/\b(min|minimum|lowest)\b/.test(lower)) {
+        return makeSettingResult(decision, 'brightness', { numericValue: 20 });
+      }
       const match = lower.match(/(\d{1,3})/);
       const val = match
         ? Math.min(100, Math.max(20, Number(match[1])))
-        : lower.includes('dim')
-          ? Math.max(25, req.osContext.brightness - 25)
+        : /\b(dim|dimmer|lower|down|decrease)\b/.test(lower)
+          ? Math.max(20, req.osContext.brightness - 20)
           : Math.min(100, req.osContext.brightness + 20);
-      return {
-        intentType: 'ephemeral_setting',
-        spokenReply: '',
-        decisionRoute: `${FREE_TIER_MODELS.decision}:ephemeral_setting`,
-        decisionConfidence: decision.confidence,
-        settingChange: { setting: 'brightness', numericValue: val },
-      };
+      return makeSettingResult(decision, 'brightness', { numericValue: val });
+    }
+
+    // Do Not Disturb
+    if (/\b(do not disturb|dnd|silence notifications|silent mode)\b/.test(lower)) {
+      return makeSettingResult(decision, 'dnd', { booleanValue: explicitBool });
+    }
+
+    // Spoken / voice replies
+    if (/\b(voice repl(?:y|ies)|spoken repl(?:y|ies)|voice feedback|speech feedback|tts)\b/.test(lower)) {
+      return makeSettingResult(decision, 'voice_replies', { booleanValue: explicitBool });
+    }
+
+    // Haptics / vibration
+    if (/\b(haptics?|vibration|vibrate|tactile)\b/.test(lower)) {
+      return makeSettingResult(decision, 'haptics', { booleanValue: explicitBool });
+    }
+
+    // Night shift / blue light filter
+    if (/\b(night\s*shift|night\s*light|blue\s*light|warm\s*screen|eye\s*comfort)\b/.test(lower)) {
+      return makeSettingResult(decision, 'night_shift', { booleanValue: explicitBool });
+    }
+
+    // Grayscale / monochrome
+    if (/\b(grayscale|greyscale|monochrome|black\s+and\s+white)\b/.test(lower)) {
+      return makeSettingResult(decision, 'grayscale', { booleanValue: explicitBool });
+    }
+
+    // High contrast
+    if (/\b(high\s*contrast|contrast\s*mode)\b/.test(lower)) {
+      return makeSettingResult(decision, 'high_contrast', { booleanValue: explicitBool });
+    }
+
+    // Reduce motion
+    if (/\b(reduce\s*motion|reduced\s*motion|animations?)\b/.test(lower)) {
+      const boolVal = /\banimations?\b/.test(lower)
+        ? explicitBool !== undefined
+          ? !explicitBool
+          : undefined
+        : explicitBool;
+      return makeSettingResult(decision, 'reduce_motion', { booleanValue: boolVal });
+    }
+
+    // Text size / scale
+    if (/\b(text\s*size|font\s*size|text\s*scale|larger\s*text|bigger\s*text|smaller\s*text|compact\s*text)\b/.test(lower)) {
+      const scale = /\b(large|larger|big|bigger|huge)\b/.test(lower)
+        ? 'large'
+        : /\b(compact|small|smaller|tiny)\b/.test(lower)
+          ? 'compact'
+          : /\b(standard|normal|default|medium)\b/.test(lower)
+            ? 'standard'
+            : undefined;
+      return makeSettingResult(decision, 'text_scale', { stringValue: scale });
+    }
+
+    // Keep screen awake / wake lock
+    if (/\b(keep\s+screen\s+awake|wake\s*lock|stay\s+awake|prevent\s+sleep|screen\s+sleep)\b/.test(lower)) {
+      const boolVal = /\bscreen\s+sleep\b/.test(lower) && /\b(allow|enable)\b/.test(lower) ? false : explicitBool;
+      return makeSettingResult(decision, 'keep_screen_awake', { booleanValue: boolVal });
+    }
+
+    // Clock format 12h / 24h
+    if (/\b(12[\s-]*hour|24[\s-]*hour|military\s*time|am[\s/]*pm|clock\s*format)\b/.test(lower)) {
+      const fmt = /\b(12|am|pm)\b/.test(lower) ? '12h' : /\b(24|military)\b/.test(lower) ? '24h' : undefined;
+      return makeSettingResult(decision, 'clock_format', { stringValue: fmt });
+    }
+
+    // Show / hide seconds on clock
+    if (/\bseconds?\b/.test(lower) && !/\bpause\b/.test(lower)) {
+      return makeSettingResult(decision, 'show_seconds', { booleanValue: explicitBool });
+    }
+
+    // Show / hide date on home screen
+    if (/\bdate\b/.test(lower) && /\b(show|hide|home|clock|toggle|display|remove)\b/.test(lower)) {
+      return makeSettingResult(decision, 'show_date', { booleanValue: explicitBool });
+    }
+
+    // Show / hide status bar / indicators
+    if (/\b(status\s*(?:bar|strip|icons?|indicators?))\b/.test(lower)) {
+      return makeSettingResult(decision, 'show_status_indicators', { booleanValue: explicitBool });
+    }
+
+    // Airplane mode
+    if (/\b(airplane|flight)\s*mode\b/.test(lower)) {
+      return makeSettingResult(decision, 'airplane_mode', { booleanValue: explicitBool });
+    }
+
+    // Wi-Fi
+    if (/\b(wi-?fi|wireless)\b/.test(lower)) {
+      return makeSettingResult(decision, 'wifi', { booleanValue: explicitBool });
+    }
+
+    // Bluetooth
+    if (/\bbluetooth\b/.test(lower)) {
+      return makeSettingResult(decision, 'bluetooth', { booleanValue: explicitBool });
+    }
+
+    // Mobile / cellular data
+    if (/\b(mobile\s*data|cellular\s*data|cellular|5g\s*data)\b/.test(lower)) {
+      return makeSettingResult(decision, 'mobile_data', { booleanValue: explicitBool });
+    }
+
+    // Location / GPS
+    if (/\b(location\s*services?|location|gps)\b/.test(lower)) {
+      return makeSettingResult(decision, 'location_services', { booleanValue: explicitBool });
+    }
+
+    // Voice pause delay (1.5s - 4s)
+    if (/\b(voice\s*pause|speech\s*pause|pause\s*delay|pause\s*time|silence\s*timeout)\b/.test(lower)) {
+      const secMatch = lower.match(/(\d(?:\.\d)?)\s*(?:s|sec|second)/);
+      const msMatch = lower.match(/(\d{4})\s*ms/);
+      const ms = msMatch
+        ? Number(msMatch[1])
+        : secMatch
+          ? Math.round(Number(secMatch[1]) * 1000)
+          : /\b(faster|shorter|quick)\b/.test(lower)
+            ? 1500
+            : /\b(slower|longer)\b/.test(lower)
+              ? 3500
+              : 2500;
+      return makeSettingResult(decision, 'speech_pause_ms', {
+        numericValue: Math.min(4000, Math.max(1500, ms)),
+      });
+    }
+
+    // Speech language
+    if (/\b(language|voice\s+language|speech\s+language)\b/.test(lower)) {
+      const langMap: Array<[RegExp, string]> = [
+        [/\b(english|ingl[eé]s)\b/, 'en-US'],
+        [/\b(spanish|espa[nñ]ol)\b/, 'es-ES'],
+        [/\b(french|fran[cç]ais)\b/, 'fr-FR'],
+        [/\b(german|deutsch)\b/, 'de-DE'],
+        [/\b(portuguese|portugu[eê]s)\b/, 'pt-BR'],
+        [/\b(italian|italiano)\b/, 'it-IT'],
+      ];
+      for (const [re, code] of langMap) {
+        if (re.test(lower)) {
+          return makeSettingResult(decision, 'speech_language', { stringValue: code });
+        }
+      }
+    }
+
+    // Keyboard numbers row
+    if (/\b(number(?:s)?\s*row|keyboard\s*numbers?)\b/.test(lower)) {
+      return makeSettingResult(decision, 'keyboard_numbers_row', { booleanValue: explicitBool });
     }
 
     // Background color or ambient mood (100% Free-Tier procedural canvas)
     if (/\b(background|canvas|theme|wallpaper|mood|ambient)\b/.test(lower)) {
       const hexLiteral = lower.match(/#[0-9a-f]{6}\b/i);
       if (hexLiteral) {
-        return {
-          intentType: 'ephemeral_setting',
-          spokenReply: '',
-          decisionRoute: `${FREE_TIER_MODELS.decision}:ephemeral_setting`,
-          decisionConfidence: decision.confidence,
-          settingChange: { setting: 'background_color', stringValue: hexLiteral[0] },
-        };
+        return makeSettingResult(decision, 'background_color', { stringValue: hexLiteral[0] });
       }
       for (const entry of NAMED_COLOR_PALETTE) {
         if (entry.keywords.some((kw) => lower.includes(kw))) {
-          return {
-            intentType: 'ephemeral_setting',
-            spokenReply: '',
-            decisionRoute: `${FREE_TIER_MODELS.decision}:ephemeral_setting`,
-            decisionConfidence: decision.confidence,
-            settingChange: { setting: 'background_color', stringValue: entry.hex },
+          return makeSettingResult(decision, 'background_color', {
+            stringValue: entry.hex,
             ambientGradient: entry.gradient,
-          };
+          });
         }
       }
     }
@@ -461,10 +664,11 @@ const OS_RESPONSE_SCHEMA = {
       properties: {
         setting: {
           type: 'string',
-          enum: ['volume', 'brightness', 'background_color', 'wallpaper_prompt', 'dnd'],
+          enum: ALL_SETTING_KEYS,
         },
         numericValue: { type: 'number' },
         stringValue: { type: 'string' },
+        booleanValue: { type: 'boolean' },
       },
     },
     serviceAction: {
@@ -548,10 +752,18 @@ export async function interpretOSCommand(req: OSInterpretRequest): Promise<OSInt
   // Stage 2: Stateful Gemini Interactions API (v1) on gemini-3.5-flash-lite or gemini-helium
   const ai = getV1Client();
 
-  const systemInstruction = `You are the kernel intelligence of Armonía OS, a minimalist verb-driven mobile operating system with zero app icons and zero settings menus.
+  const systemInstruction = `You are the kernel intelligence of Armonía OS, a minimalist verb-driven mobile operating system with zero app icons.
 Behavioral laws:
 1. SILENT DIRECT EXECUTION: Armonía OS is intuitive and transparent. For ANY direct action (ephemeral_setting, direct_service_execution with a serviceAction, foreground_surface, category_customization, connector_auth), you MUST return spokenReply: "" so the OS executes silently with zero spoken or written confirmation. ONLY return a concise spokenReply when intentType="ambiguous_options" (asking a brief clarifying question alongside the alternatives) OR when the user explicitly asks an informational knowledge question (e.g., under Learn) with no device or service action to perform.
-2. EPHEMERAL SETTINGS: Any volume, brightness, Do Not Disturb, or background color/ambient mood change uses intentType="ephemeral_setting" with spokenReply: "" (put rich dark 6-digit hex colors like "#0d2238" in settingChange.stringValue, or mood keywords in wallpaper_prompt).
+2. COMPREHENSIVE OS SETTINGS CATALOG (intentType="ephemeral_setting", spokenReply: ""):
+   - Sound & Focus: "volume" (numericValue 0-100), "mute" (booleanValue), "dnd" (booleanValue), "voice_replies" (booleanValue), "haptics" (booleanValue).
+   - Display & Canvas: "brightness" (numericValue 20-100), "background_color" (6-digit dark hex in stringValue like "#0d2238") or "wallpaper_prompt" (mood keywords in stringValue), "night_shift" (booleanValue, warm blue-light filter), "text_scale" (stringValue: "compact"|"standard"|"large"), "high_contrast" (booleanValue), "grayscale" (booleanValue), "reduce_motion" (booleanValue).
+   - Battery & Power: "check_battery" (shows live battery state of charge HUD), "show_battery_on_home" (booleanValue true to show / false to hide battery percentage on home screen), "battery_saver" (booleanValue), "keep_screen_awake" (booleanValue).
+   - Home & Clock: "clock_format" (stringValue: "24h"|"12h"), "show_seconds" (booleanValue), "show_date" (booleanValue), "show_status_indicators" (booleanValue).
+   - Connectivity: "wifi" (booleanValue), "bluetooth" (booleanValue), "airplane_mode" (booleanValue), "mobile_data" (booleanValue), "location_services" (booleanValue).
+   - Voice & Input: "speech_pause_ms" (numericValue 1500-4000 ms), "speech_language" (stringValue: "en-US"|"es-ES"|"fr-FR"|"de-DE"|"pt-BR"|"it-IT"), "keyboard_numbers_row" (booleanValue).
+   - Utilities & System: "flashlight" (booleanValue), "open_settings_catalog" (when user asks to see, open, or list available settings), "reset_settings" (restore factory defaults).
+   Map natural expressions intelligently (e.g. "I'm boarding a plane" -> airplane_mode true; "my eyes hurt at night" -> night_shift true; "what's my battery?" -> check_battery; "show my charge on the home screen" -> show_battery_on_home true).
 3. BACKGROUND BY DEFAULT: Messaging ("tell my girlfriend I'm coming in 30 minutes"), ride-hailing, and navigation run in the background (openInForeground: false, spokenReply: "") and surface only as notifications, EXCEPT:
    - Watching a film/video ("watch Blue Forest Tales", "watch Big Buck Bunny", "watch Cosmos Odyssey"): pick the user's preferred connected streaming connector ("cinestream"), match the closest item in mediaCatalog (using its exact streamUrl), and set openInForeground: true with spokenReply: "".
    - Explicit foreground requests ("show my ride", "show my map", "show my video"): use intentType="foreground_surface" with targetForegroundQuery set to "ride", "map", or "video" and spokenReply: "".
@@ -564,6 +776,9 @@ Behavioral laws:
     volume: req.osContext.volume,
     brightness: req.osContext.brightness,
     backgroundColor: req.osContext.backgroundColor,
+    dnd: req.osContext.dnd,
+    settings: req.osContext.settings,
+    battery: req.osContext.battery,
     homeAddress: req.osContext.homeAddress,
     verbs: req.osContext.categories.map((c) => c.verb),
     connectors: req.osContext.connectors.map(({ id, name, verbId, connected, isPreferred }) => ({

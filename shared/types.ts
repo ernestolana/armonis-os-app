@@ -47,10 +47,89 @@ export interface BackgroundTask {
   startedAt: number;
 }
 
+export type TextScaleMode = 'compact' | 'standard' | 'large';
+export type ClockFormatMode = '24h' | '12h';
+export type SpeechLanguageCode = 'en-US' | 'es-ES' | 'fr-FR' | 'de-DE' | 'pt-BR' | 'it-IT';
+
+export type OSSettingKey =
+  | 'volume'
+  | 'mute'
+  | 'brightness'
+  | 'background_color'
+  | 'wallpaper_prompt'
+  | 'dnd'
+  | 'voice_replies'
+  | 'haptics'
+  | 'night_shift'
+  | 'text_scale'
+  | 'high_contrast'
+  | 'reduce_motion'
+  | 'grayscale'
+  | 'check_battery'
+  | 'show_battery_on_home'
+  | 'battery_saver'
+  | 'keep_screen_awake'
+  | 'clock_format'
+  | 'show_seconds'
+  | 'show_date'
+  | 'show_status_indicators'
+  | 'wifi'
+  | 'bluetooth'
+  | 'airplane_mode'
+  | 'mobile_data'
+  | 'location_services'
+  | 'speech_pause_ms'
+  | 'speech_language'
+  | 'keyboard_numbers_row'
+  | 'flashlight'
+  | 'open_settings_catalog'
+  | 'reset_settings';
+
+export interface OSSettingsState {
+  volume: number;
+  lastNonZeroVolume: number;
+  brightness: number;
+  backgroundColor: string;
+  ambientGradient: string | null;
+  dnd: boolean;
+  voiceReplies: boolean;
+  haptics: boolean;
+  nightShift: boolean;
+  textScale: TextScaleMode;
+  highContrast: boolean;
+  reduceMotion: boolean;
+  grayscale: boolean;
+  showBatteryOnHome: boolean;
+  batterySaver: boolean;
+  keepScreenAwake: boolean;
+  clockFormat: ClockFormatMode;
+  showSeconds: boolean;
+  showDate: boolean;
+  showStatusIndicators: boolean;
+  wifi: boolean;
+  bluetooth: boolean;
+  airplaneMode: boolean;
+  mobileData: boolean;
+  locationServices: boolean;
+  speechPauseMs: number;
+  speechLanguage: SpeechLanguageCode;
+  keyboardNumbersRow: boolean;
+  flashlight: boolean;
+}
+
+export interface BatteryTelemetry {
+  level: number; // 0 - 100
+  charging: boolean;
+  chargingTimeSec: number | null;
+  dischargingTimeSec: number | null;
+  source: 'hardware' | 'simulated';
+}
+
 export interface EphemeralSettingMutation {
-  setting: 'volume' | 'brightness' | 'background_color' | 'wallpaper_prompt' | 'dnd';
+  setting: OSSettingKey;
   numericValue?: number;
   stringValue?: string;
+  booleanValue?: boolean;
 }
 
 export interface ServiceExecutionDirective {
@@ -115,6 +194,8 @@ export interface OSInterpretRequest {
     brightness: number;
     backgroundColor: string;
     dnd: boolean;
+    settings?: Partial<OSSettingsState>;
+    battery?: BatteryTelemetry;
     homeAddress: string;
     categories: VerbCategory[];
     connectors: ConnectorProfile[];

@@ -85,12 +85,20 @@
 
 .animate-armonia-pause {
   transform-origin: left center;
-  animation: armoniaPauseProgress 2.5s linear forwards;
+  animation: armoniaPauseProgress var(--armonia-pause-ms, 2500ms) linear forwards;
 }
 
 .animate-armonia-eq {
   transform-origin: center;
   animation: armoniaEqBar 1.1s ease-in-out infinite;
+}
+
+[data-reduce-motion='true'] .animate-armonia-orbit,
+[data-reduce-motion='true'] .animate-armonia-breathe,
+[data-reduce-motion='true'] .animate-armonia-ripple,
+[data-reduce-motion='true'] .animate-armonia-eq,
+[data-reduce-motion='true'] .animate-fade-up {
+  animation: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

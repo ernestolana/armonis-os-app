@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Volume2,
-  Sun,
   Navigation,
   Car,
   MessageSquare,
@@ -11,12 +10,23 @@ import {
   Delete,
   ArrowUp,
   VolumeX,
+  Battery,
+  BatteryCharging,
+  BellOff,
+  Bluetooth,
+  Moon,
+  Plane,
+  WifiOff,
+  Zap,
 } from 'lucide-react';
 import type {
   AmbiguityOption,
   BackgroundTask,
+  ClockFormatMode,
   ConnectorProfile,
+  EphemeralSettingMutation,
   OSInterpretationResult,
+  OSSettingKey,
   ServiceExecutionDirective,
   VerbCategory,
 } from '../shared/types';
@@ -28,9 +38,18 @@ import {
   DEFAULT_VERB_CATEGORIES,
 } from './data/defaultProfile';
 import { useVoiceEngine } from './hooks/useVoiceEngine';
+import { useOSSettings } from './hooks/useOSSettings';
+import { EphemeralSettingHUD } from './components/EphemeralSettingHUD';
+import { SettingsCatalogOverlay } from './components/SettingsCatalogOverlay';
 
-type ActiveOverlay = 'none' | 'categories' | 'live_chat' | 'ambiguity' | 'foreground_task' | 'auth_modal';
-type EphemeralHUDKind = 'volume' | 'brightness' | 'background_color' | null;
+type ActiveOverlay =
+  | 'none'
+  | 'categories'
+  | 'live_chat'
+  | 'ambiguity'
+  | 'foreground_task'
+  | 'auth_modal'
+  | 'settings_catalog';
 
 const KEYBOARD_NUMBERS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
 const KEYBOARD_ROWS = [
@@ -39,19 +58,7 @@ const KEYBOARD_ROWS = [
   ['z', 'x', 'c', 'v', 'b', 'n', 'm', '%'],
 ];
 
-const AMBIENT_SWATCHES = ['#0b0e18', '#0d2238', '#0d2621', '#1a142e', '#2e1616', '#261f12'];
-
-const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-const SAFE_GRADIENT_RE = /^(radial|linear)-gradient\([0-9a-zA-Z#%,.\s-]+\)$/;
 const TRUSTED_MEDIA_HOSTS = new Set(['commondatastorage.googleapis.com']);
-
-function sanitizeHexColor(value?: string, fallback = '#0b0e18'): string {
-  return value && HEX_COLOR_RE.test(value.trim()) ? value.trim() : fallback;
-}
-
-function sanitizeAmbientGradient(value?: string): string | null {
-  return value && SAFE_GRADIENT_RE.test(value.trim()) ? value.trim() : null;
-}
 
 function sanitizeMediaStreamUrl(value?: string): string {
   const fallback = DEFAULT_MEDIA_CATALOG[0].streamUrl;
@@ -71,7 +78,15 @@ function sanitizeMediaStreamUrl(value?: string): string {
  * Isolated memoized Clock + Date component so the 1-second timer tick
  * never triggers re-renders of App or the voice/audio hooks.
  */
-const LiveClock = React.memo(function LiveClock() {
+const LiveClock = React.memo(function LiveClock({
+  clockFormat,
+  showSeconds,
+  showDate,
+}: {
+  clockFormat: ClockFormatMode;
+  showSeconds: boolean;
+  showDate: boolean;
+}) {
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
@@ -79,7 +94,12 @@ const LiveClock = React.memo(function LiveClock() {
     return () => window.clearInterval(t);
   }, []);
 
-  const timeString = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  const timeString = now.toLocaleTimeString([], {
+    hour: clockFormat === '12h' ? 'numeric' : '2-digit',
+    minute: '2-digit',
+    ...(showSeconds ? { second: '2-digit' } : {}),
+    hour12: clockFormat === '12h',
+  });
   const dateString = now.toLocaleDateString('en-US', {
     weekday: 'long',
     month: 'long',
@@ -88,12 +108,18 @@ const LiveClock = React.memo(function LiveClock() {
 
   return (
     <>
-      <div className="tracking-tight font-extralight text-7xl sm:text-8xl text-white/95 tabular-nums">
+      <div
+        className={`tracking-tight font-extralight text-white/95 tabular-nums ${
+          showSeconds ? 'text-6xl sm:text-7xl' : 'text-7xl sm:text-8xl'
+        }`}
+      >
         {timeString}
       </div>
-      <div className="mt-2.5 text-sm sm:text-base font-light tracking-wide text-white/50">
-        {dateString}
-      </div>
+      {showDate && (
+        <div className="mt-2.5 text-sm sm:text-base font-light tracking-wide text-white/50">
+          {dateString}
+        </div>
+      )}
     </>
   );
 });
@@ -135,12 +161,9 @@ function ArmoniaLogoMark({ className = 'w-16 h-16' }: { className?: string }) {
 }
 
 export default function App() {
-  // Minimalist OS State (no dedicated settings button, zero borders anywhere)
-  const [volume, setVolume] = useState(70);
-  const [brightness, setBrightness] = useState(95);
-  const [backgroundColor, setBackgroundColor] = useState('#0b0e18');
-  const [ambientGradient, setAmbientGradient] = useState<string | null>(null);
-  const [dnd, setDnd] = useState(false);
+  // Comprehensive OS Settings, Battery Telemetry & Device Capabilities
+  const { settings, battery, wakeLockActive, applySettingMutation, triggerHaptic } = useOSSettings();
+  const { volume, brightness, backgroundColor, ambientGradient, dnd } = settings;
 
   // Verbs, Connectors, and Background Tasks
   const [categories, setCategories] = useState<VerbCategory[]>(DEFAULT_VERB_CATEGORIES);
@@ -153,7 +176,7 @@ export default function App() {
   // Interaction & Overlay State
   const [overlay, setOverlay] = useState<ActiveOverlay>('none');
   const [showOnScreenKeyboard, setShowOnScreenKeyboard] = useState(false);
-  const [showNumbersRow, setShowNumbersRow] = useState(false);
+  const [showNumbersRow, setShowNumbersRow] = useState(settings.keyboardNumbersRow);
   const [textDraft, setTextDraft] = useState('');
   const [resolvingUtterance, setResolvingUtterance] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -161,6 +184,20 @@ export default function App() {
   const [ambiguityOptions, setAmbiguityOptions] = useState<AmbiguityOption[]>([]);
   const [ambiguityPrompt, setAmbiguityPrompt] = useState<string>('');
   const [previousInteractionId, setPreviousInteractionId] = useState<string | undefined>(undefined);
+
+  // Sync keyboard numbers row preference whenever updated by voice/text/catalog
+  useEffect(() => {
+    setShowNumbersRow(settings.keyboardNumbersRow);
+  }, [settings.keyboardNumbersRow]);
+
+  // Apply real OS-wide typography scale via root rem sizing
+  useEffect(() => {
+    const px = settings.textScale === 'compact' ? '14.5px' : settings.textScale === 'large' ? '18px' : '16px';
+    document.documentElement.style.fontSize = px;
+    return () => {
+      document.documentElement.style.fontSize = '16px';
+    };
+  }, [settings.textScale]);
 
   // Async Request Cancellation & Ordering Guards
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -173,8 +210,8 @@ export default function App() {
   const [isVideoMutedFallback, setIsVideoMutedFallback] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  // Ephemeral Setting Slider HUD (auto-fades after 3.5 seconds)
-  const [ephemeralHUD, setEphemeralHUD] = useState<EphemeralHUDKind>(null);
+  // Ephemeral Setting HUD (auto-fades after 3.5 seconds)
+  const [ephemeralHUD, setEphemeralHUD] = useState<OSSettingKey | null>(null);
   const hudTimerRef = useRef<number | null>(null);
 
   // Top-level Google Maps Platform quota notice state
@@ -186,7 +223,7 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
   }, []);
 
-  const triggerEphemeralHUD = useCallback((kind: EphemeralHUDKind) => {
+  const triggerEphemeralHUD = useCallback((kind: OSSettingKey | null) => {
     setEphemeralHUD(kind);
     if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
     if (kind) {
@@ -195,6 +232,20 @@ export default function App() {
       }, 3500);
     }
   }, []);
+
+  const handleDirectSettingChange = useCallback(
+    (mutation: EphemeralSettingMutation, gradient?: string) => {
+      const outcome = applySettingMutation(mutation, gradient);
+      if (outcome.openCatalog) {
+        setOverlay('settings_catalog');
+        return;
+      }
+      if (outcome.hudKind) {
+        triggerEphemeralHUD(outcome.hudKind);
+      }
+    },
+    [applySettingMutation, triggerEphemeralHUD]
+  );
 
   const spawnOrUpdateTask = useCallback(
     (action: ServiceExecutionDirective) => {
@@ -257,6 +308,9 @@ export default function App() {
     speakBrief,
   } = useVoiceEngine({
     volume,
+    speechPauseMs: settings.speechPauseMs,
+    speechLanguage: settings.speechLanguage,
+    voiceReplies: settings.voiceReplies,
     onFinalUtterance: handleVoiceFinalUtterance,
     onMicUnavailableFallback: handleMicUnavailableFallback,
   });
@@ -307,28 +361,15 @@ export default function App() {
       // Direct actions execute silently & transparently with zero spoken or written feedback.
       if (res.intentType === 'ephemeral_setting' && res.settingChange) {
         setBriefStatusReply('');
-        const { setting, numericValue, stringValue } = res.settingChange;
-        if (setting === 'volume' && typeof numericValue === 'number') {
-          setVolume(Math.min(100, Math.max(0, Math.round(numericValue))));
-          triggerEphemeralHUD('volume');
-        } else if (setting === 'brightness' && typeof numericValue === 'number') {
-          setBrightness(Math.min(100, Math.max(20, Math.round(numericValue))));
-          triggerEphemeralHUD('brightness');
-        } else if (setting === 'background_color' && stringValue) {
-          setBackgroundColor(sanitizeHexColor(stringValue, backgroundColor));
-          setAmbientGradient(sanitizeAmbientGradient(res.ambientGradient));
-          triggerEphemeralHUD('background_color');
-        } else if (setting === 'wallpaper_prompt') {
-          setBackgroundColor(sanitizeHexColor(stringValue, '#0d2238'));
-          setAmbientGradient(
-            sanitizeAmbientGradient(res.ambientGradient) ||
-              'radial-gradient(circle at 25% 20%, #193b5c 0%, #0d2238 52%, #0b0e18 100%)'
-          );
-          triggerEphemeralHUD('background_color');
-        } else if (setting === 'dnd') {
-          setDnd((prev) => !prev);
+        const outcome = applySettingMutation(res.settingChange, res.ambientGradient);
+        if (outcome.openCatalog) {
+          setOverlay('settings_catalog');
+        } else {
+          setOverlay('none');
+          if (outcome.hudKind) {
+            triggerEphemeralHUD(outcome.hudKind);
+          }
         }
-        setOverlay('none');
         return;
       }
 
@@ -419,7 +460,7 @@ export default function App() {
       }
       setOverlay('none');
     },
-    [backgroundColor, connectors, findMatchingBackgroundTask, speakBrief, spawnOrUpdateTask, triggerEphemeralHUD]
+    [applySettingMutation, connectors, findMatchingBackgroundTask, speakBrief, spawnOrUpdateTask, triggerEphemeralHUD]
   );
 
   const executePrompt = useCallback(
@@ -453,6 +494,8 @@ export default function App() {
               brightness,
               backgroundColor,
               dnd,
+              settings,
+              battery,
               homeAddress: DEFAULT_HOME_ADDRESS,
               categories,
               connectors,
@@ -504,6 +547,7 @@ export default function App() {
       abortInFlightRequest,
       backgroundColor,
       backgroundTasks,
+      battery,
       brightness,
       cancelCapture,
       categories,
@@ -512,6 +556,7 @@ export default function App() {
       handleApplyResult,
       previousInteractionId,
       setLiveTranscript,
+      settings,
       volume,
     ]
   );
@@ -572,128 +617,163 @@ export default function App() {
             ? 'Listening...'
             : 'Tap Listen or type';
 
+  const canvasFilter = [
+    `brightness(${brightness}%)`,
+    settings.highContrast ? 'contrast(1.18)' : '',
+    settings.grayscale ? 'grayscale(100%)' : '',
+    settings.nightShift ? 'sepia(22%) saturate(112%)' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const pauseSecondsLabel = (settings.speechPauseMs / 1000).toFixed(1).replace(/\.0$/, '');
+
   return (
-    <div
-      style={{
-        backgroundColor,
-        backgroundImage: ambientGradient || 'none',
-        backgroundSize: 'cover',
-        backgroundPosition: 'center',
-        filter: `brightness(${brightness}%)`,
-      }}
-      className="min-h-screen w-full flex flex-col items-center justify-center transition-colors duration-700 select-none overflow-hidden"
-    >
-      {mapsQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm w-full">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
+    <>
+      {/* Full-Screen High-Luminance Screen Flashlight / Torch */}
+      {settings.flashlight && (
+        <button
+          type="button"
+          onClick={() => applySettingMutation({ setting: 'flashlight', booleanValue: false })}
+          aria-label="Turn off flashlight"
+          className="fixed inset-0 z-[80] bg-white text-neutral-900 flex flex-col items-center justify-end pb-12 cursor-pointer"
+        >
+          <span className="text-xs font-light tracking-widest uppercase text-neutral-400">
+            Tap anywhere to turn off flashlight
           </span>
-        </div>
+        </button>
       )}
-      {/* Borderless OS Canvas Container */}
-      <div className="relative flex flex-col justify-between w-full h-screen max-w-[440px] px-6 py-8 overflow-hidden">
-        {/* Ephemeral Auto-Fading Settings HUD (Completely borderless, fades after 3.5s) */}
-        {ephemeralHUD && (
+
+      <div
+        data-reduce-motion={settings.reduceMotion ? 'true' : undefined}
+        style={{
+          backgroundColor,
+          backgroundImage: ambientGradient || 'none',
+          backgroundSize: 'cover',
+          backgroundPosition: 'center',
+          filter: canvasFilter,
+          ['--armonia-pause-ms' as string]: `${settings.speechPauseMs}ms`,
+        }}
+        className="min-h-screen w-full flex flex-col items-center justify-center transition-colors duration-700 select-none overflow-hidden"
+      >
+        {/* Warm Night Shift Atmospheric Screen Tint */}
+        {settings.nightShift && (
           <div
-            onPointerDown={() => triggerEphemeralHUD(ephemeralHUD)}
-            className="absolute top-8 left-6 right-6 z-50 rounded-2xl bg-black/55 backdrop-blur-2xl px-5 py-4 animate-fade-up"
-          >
-            {ephemeralHUD === 'volume' && (
-              <div className="flex items-center gap-3.5">
-                <Volume2 className="w-4 h-4 text-white/75 shrink-0" />
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={volume}
-                  onChange={(e) => {
-                    setVolume(Number(e.target.value));
-                    triggerEphemeralHUD('volume');
-                  }}
-                  className="w-full cursor-pointer"
-                />
-                <span className="text-xs font-light tabular-nums w-9 text-right text-white/85">{volume}%</span>
-              </div>
-            )}
-
-            {ephemeralHUD === 'brightness' && (
-              <div className="flex items-center gap-3.5">
-                <Sun className="w-4 h-4 text-white/75 shrink-0" />
-                <input
-                  type="range"
-                  min={20}
-                  max={100}
-                  value={brightness}
-                  onChange={(e) => {
-                    setBrightness(Number(e.target.value));
-                    triggerEphemeralHUD('brightness');
-                  }}
-                  className="w-full cursor-pointer"
-                />
-                <span className="text-xs font-light tabular-nums w-9 text-right text-white/85">{brightness}%</span>
-              </div>
-            )}
-
-            {ephemeralHUD === 'background_color' && (
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs font-light text-white/60">Canvas</span>
-                <div className="flex items-center gap-3">
-                  {AMBIENT_SWATCHES.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      onClick={() => {
-                        setAmbientGradient(null);
-                        setBackgroundColor(hex);
-                        triggerEphemeralHUD('background_color');
-                      }}
-                      style={{ backgroundColor: hex }}
-                      className={`w-6 h-6 rounded-full transition-transform ${
-                        backgroundColor === hex ? 'scale-125' : 'opacity-75 hover:opacity-100'
-                      }`}
-                      aria-label={`Select canvas ${hex}`}
-                    />
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 z-[60] bg-amber-500/[0.08] mix-blend-screen"
+          />
         )}
 
-        {/* HOME SCREEN: Hidden cleanly when any overlay is active so clock numerals never bleed through */}
-        <div
-          className={`flex-1 flex flex-col justify-between transition-opacity duration-200 ${
-            overlay === 'none' ? 'opacity-100' : 'opacity-0 pointer-events-none'
-          }`}
-        >
-          <div className="h-4" />
-
-          {/* Clock + Futuristic Orbital Action Button directly below clock + Background Service Notifications */}
-          <div className="flex flex-col items-center justify-center text-center my-auto">
-            <LiveClock />
-
-            {/* FUTURISTIC HARMONIC ACTION BUTTON: Placed directly below the clock */}
-            <div className="mt-10 flex flex-col items-center justify-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowOnScreenKeyboard(false);
-                  setTextDraft('');
-                  setOverlay('live_chat');
-                  startManualCapture();
-                }}
-                aria-label="Activate Armonía"
-                className="group relative w-24 h-24 rounded-full flex items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-sky-300/60 transition-transform duration-300 hover:scale-105 active:scale-95"
+        {mapsQuotaExceeded && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm w-full">
+            <span>
+              Google Maps Platform quota reached. If you are the app owner, visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-amber-950 hover:text-amber-800"
               >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </span>
+          </div>
+        )}
+        {/* Borderless OS Canvas Container */}
+        <div className="relative flex flex-col justify-between w-full h-screen max-w-[440px] px-6 py-8 overflow-hidden">
+          {/* Ephemeral Auto-Fading Settings HUD (Completely borderless, fades after 3.5s) */}
+          {ephemeralHUD && (
+            <EphemeralSettingHUD
+              hudKind={ephemeralHUD}
+              settings={settings}
+              battery={battery}
+              wakeLockActive={wakeLockActive}
+              onRefreshTimer={triggerEphemeralHUD}
+              onApplyMutation={handleDirectSettingChange}
+              onOpenCatalog={() => {
+                triggerEphemeralHUD(null);
+                setOverlay('settings_catalog');
+              }}
+            />
+          )}
+
+          {/* HOME SCREEN: Hidden cleanly when any overlay is active so clock numerals never bleed through */}
+          <div
+            className={`flex-1 flex flex-col justify-between transition-opacity duration-200 ${
+              overlay === 'none' ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            {/* Quiet Optional Home Top Strip (Completely invisible by default until battery or status indicators are enabled) */}
+            <div className="min-h-6 flex items-center justify-between px-1">
+              <div className="flex items-center gap-2.5 text-white/45">
+                {settings.showStatusIndicators && (
+                  <>
+                    {settings.airplaneMode ? (
+                      <Plane className="w-3.5 h-3.5" aria-label="Airplane mode on" />
+                    ) : (
+                      !settings.wifi && <WifiOff className="w-3.5 h-3.5" aria-label="Wi-Fi off" />
+                    )}
+                    {settings.bluetooth && !settings.airplaneMode && (
+                      <Bluetooth className="w-3 h-3 opacity-70" aria-label="Bluetooth on" />
+                    )}
+                    {settings.dnd && <BellOff className="w-3.5 h-3.5" aria-label="Do Not Disturb on" />}
+                    {settings.nightShift && <Moon className="w-3.5 h-3.5 text-amber-200/70" aria-label="Night Shift on" />}
+                    {settings.keepScreenAwake && <Zap className="w-3 h-3 text-sky-200/70" aria-label="Screen wake lock on" />}
+                  </>
+                )}
+              </div>
+
+              {settings.showBatteryOnHome && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(10);
+                    triggerEphemeralHUD('check_battery');
+                  }}
+                  aria-label={`Battery ${battery.level}%${battery.charging ? ', charging' : ''}`}
+                  className="flex items-center gap-1.5 text-xs font-light tabular-nums text-white/55 hover:text-white/90 transition"
+                >
+                  <span>{battery.level}%</span>
+                  {battery.charging ? (
+                    <BatteryCharging className="w-4 h-4 text-emerald-300/85" />
+                  ) : (
+                    <Battery
+                      className={`w-4 h-4 ${
+                        battery.level <= 20
+                          ? 'text-rose-300/90'
+                          : settings.batterySaver
+                            ? 'text-amber-300/85'
+                            : 'text-white/60'
+                      }`}
+                    />
+                  )}
+                </button>
+              )}
+            </div>
+
+            {/* Clock + Futuristic Orbital Action Button directly below clock + Background Service Notifications */}
+            <div className="flex flex-col items-center justify-center text-center my-auto">
+              <LiveClock
+                clockFormat={settings.clockFormat}
+                showSeconds={settings.showSeconds}
+                showDate={settings.showDate}
+              />
+
+              {/* FUTURISTIC HARMONIC ACTION BUTTON: Placed directly below the clock */}
+              <div className="mt-10 flex flex-col items-center justify-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(12);
+                    setShowOnScreenKeyboard(false);
+                    setTextDraft('');
+                    setOverlay('live_chat');
+                    startManualCapture();
+                  }}
+                  aria-label="Activate Armonía"
+                  className="group relative w-24 h-24 rounded-full flex items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-sky-300/60 transition-transform duration-300 hover:scale-105 active:scale-95"
+                >
                 {/* Expanding harmonic wave ripple inviting interaction */}
                 <span
                   aria-hidden="true"
@@ -899,7 +979,7 @@ export default function App() {
 
                   <p className="mt-3.5 text-xs font-light text-white/40">
                     {liveTranscript || textDraft
-                      ? 'Tap text to correct · pauses 2.5s to execute'
+                      ? `Tap text to correct · pauses ${pauseSecondsLabel}s to execute`
                       : 'Tap transcription anytime to correct with keyboard'}
                   </p>
                 </div>
@@ -930,10 +1010,11 @@ export default function App() {
                   </div>
                   <div className="flex flex-wrap gap-x-4 gap-y-2 px-1">
                     {[
+                      'Show settings catalog',
+                      'Check battery',
+                      'Show battery on home screen',
                       'Volume to 50%',
                       'I want to go home',
-                      "Tell my girlfriend I'm coming in 30 minutes",
-                      'I want to watch Blue Forest Tales',
                     ].map((suggestion) => (
                       <button
                         key={suggestion}
@@ -1170,8 +1251,26 @@ export default function App() {
               >
                 Type intent
               </button>
+              <button
+                type="button"
+                onClick={() => setOverlay('settings_catalog')}
+                className="py-2 text-xs font-light tracking-widest uppercase text-white/40 hover:text-white/85 transition"
+              >
+                Settings Catalog
+              </button>
             </div>
           </div>
+        )}
+
+        {/* OVERLAY 2B: COMPREHENSIVE VOICE & TEXT SETTINGS CATALOG */}
+        {overlay === 'settings_catalog' && (
+          <SettingsCatalogOverlay
+            settings={settings}
+            battery={battery}
+            onApplyMutation={handleDirectSettingChange}
+            onRunVoiceCommand={(cmd) => void executePrompt(cmd)}
+            onClose={() => setOverlay('none')}
+          />
         )}
 
         {/* OVERLAY 3: DISAMBIGUATION SHEET (Borderless monochromatic choices) */}
@@ -1325,7 +1424,7 @@ export default function App() {
                         value={volume}
                         onChange={(e) => {
                           const v = Number(e.target.value);
-                          setVolume(v);
+                          applySettingMutation({ setting: 'volume', numericValue: v });
                           if (videoRef.current) {
                             videoRef.current.muted = false;
                             setIsVideoMutedFallback(false);
@@ -1485,5 +1584,6 @@ export default function App() {
         )}
       </div>
     </div>
+    </>
   );
 }

@@ -28,10 +28,20 @@ const SPEECH_PAUSE_SUBMIT_MS = 2500;
 
 export function useVoiceEngine(options: {
   volume: number;
+  speechPauseMs?: number;
+  speechLanguage?: string;
+  voiceReplies?: boolean;
   onFinalUtterance: (finalText: string) => void;
   onMicUnavailableFallback: () => void;
 }) {
-  const { volume, onFinalUtterance, onMicUnavailableFallback } = options;
+  const {
+    volume,
+    speechPauseMs = SPEECH_PAUSE_SUBMIT_MS,
+    speechLanguage = 'en-US',
+    voiceReplies = true,
+    onFinalUtterance,
+    onMicUnavailableFallback,
+  } = options;
 
   const [isCapturingCommand, setIsCapturingCommand] = useState(false);
   const [isUsingRecorderFallback, setIsUsingRecorderFallback] = useState(false);
@@ -39,11 +49,15 @@ export function useVoiceEngine(options: {
   const [liveTranscript, setLiveTranscript] = useState('');
   const [pauseCountdownKey, setPauseCountdownKey] = useState(0);
 
-  // Store callbacks in refs so parent re-renders NEVER tear down or restart microphone streams
+  // Store callbacks & dynamic voice settings in refs so parent re-renders NEVER tear down microphone streams
   const onFinalRef = useRef(onFinalUtterance);
   const onFallbackRef = useRef(onMicUnavailableFallback);
+  const speechPauseMsRef = useRef(speechPauseMs);
+  const speechLanguageRef = useRef(speechLanguage);
   onFinalRef.current = onFinalUtterance;
   onFallbackRef.current = onMicUnavailableFallback;
+  speechPauseMsRef.current = speechPauseMs;
+  speechLanguageRef.current = speechLanguage;
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -255,7 +269,7 @@ export function useVoiceEngine(options: {
     const rec = new SpeechRec();
     rec.continuous = true;
     rec.interimResults = true;
-    rec.lang = 'en-US';
+    rec.lang = speechLanguageRef.current || 'en-US';
     recognitionRef.current = rec;
 
     rec.onresult = (event: SpeechRecognitionEventLike) => {
@@ -287,7 +301,7 @@ export function useVoiceEngine(options: {
           stopAllCapture();
           onFinalRef.current(finalCommand);
         }
-      }, SPEECH_PAUSE_SUBMIT_MS);
+      }, speechPauseMsRef.current);
     };
 
     rec.onerror = (ev: { error: string }) => {
@@ -334,7 +348,7 @@ export function useVoiceEngine(options: {
             clearTimers();
             onFinalRef.current(finalCommand);
           }
-        }, SPEECH_PAUSE_SUBMIT_MS);
+        }, speechPauseMsRef.current);
       }
     };
 
@@ -369,7 +383,7 @@ export function useVoiceEngine(options: {
 
   const speakBrief = useCallback(
     async (text: string) => {
-      if (!text || volume <= 0) return;
+      if (!text || volume <= 0 || !voiceReplies) return;
 
       // Ensure microphone hardware has fully released before playing output audio
       // so Bluetooth headphones cleanly switch from HFP back to A2DP without static bursts
@@ -410,6 +424,7 @@ export function useVoiceEngine(options: {
         try {
           window.speechSynthesis.cancel();
           const utter = new SpeechSynthesisUtterance(text);
+          utter.lang = speechLanguageRef.current || 'en-US';
           utter.volume = Math.min(1, Math.max(0, volume / 100));
           utter.rate = 1.02;
           window.speechSynthesis.speak(utter);
@@ -418,7 +433,7 @@ export function useVoiceEngine(options: {
         }
       }
     },
-    [volume]
+    [voiceReplies, volume]
   );
 
   return {
